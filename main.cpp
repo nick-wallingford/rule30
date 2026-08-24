@@ -117,8 +117,21 @@ int main(int c, const char **argv) {
         rule30_128();
       }
   } else if (m == mode::certify) {
-    certifier cert{certify_avx512, 8, cert_path};
-    cert.wait();
+    switch (inst) {
+    case cpu::avx512: {
+      certifier cert{certify_avx512, 8, cert_path};
+      cert.wait();
+      break;
+    }
+    case cpu::avx2: {
+      certifier cert{certify_avx2, 4, cert_path};
+      cert.wait();
+      break;
+    }
+    default:
+      puts("only implemented avx2 and avx512");
+      return 7;
+    }
   } else {
     puts("unimplemented");
     return 6;
