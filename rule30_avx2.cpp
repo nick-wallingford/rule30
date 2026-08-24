@@ -209,14 +209,13 @@ void certify_avx2(const attested_state *states) {
     const auto begin_index = end_index == interval ? 0 : end_index - interval - 1;
 
     bool success = true;
-
     for (size_t j = 0; j < 5; j++)
-      if (r[j] != e[j]) {
-        std::println("verification failed on interval [{},{}].", begin_index, end_index);
+      if (r[j] != e[j])
         success = false;
-      }
 
     if (success)
       std::println("verified [{},{}]", begin_index, end_index);
+    else
+      std::println("verification failed on interval [{},{}].", begin_index, end_index);
   }
 }
