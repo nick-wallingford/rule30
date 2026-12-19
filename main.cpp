@@ -1,4 +1,5 @@
 #include "rule30.hpp"
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,7 +21,8 @@ static void usage() {
        "  -128\n"
        "  -state <filename>               saves state in order for independent certification\n"
        "  -certify <filename>             checks valid certificate\n"
-       "  -begin <n> <40 char hex string> skip ahead to the given state");
+       "  -begin <n> <40 char hex string> skip ahead to the given state\n"
+       "  -interval <n>                   checkpoint interval; must be of the form 2^k - 1");
   std::terminate();
 }
 
@@ -39,6 +41,7 @@ int main(int c, const char **argv) {
   save_state f = nullptr;
   int64_t begin = 0;
   const char *begin_state = nullptr;
+  uint64_t interval = DEFAULT_INTERVAL;
 
   if (__builtin_cpu_supports("x86-64-v4"))
     inst = cpu::avx512;
@@ -81,6 +84,14 @@ int main(int c, const char **argv) {
       }
 
       i += 2;
+    } else if (!strcmp(argv[i], "-interval") && ++i < c) {
+      errno = 0;
+      const unsigned long long v = std::strtoull(argv[i], nullptr, 0);
+      if (errno != 0 || v == 0 || ((v + 1) & v) != 0) {
+        puts("invalid interval. must be of the form 2^k - 1.");
+        return 8;
+      }
+      interval = v;
     } else
       usage();
 
@@ -88,10 +99,10 @@ int main(int c, const char **argv) {
     if (begin)
       switch (inst) {
       case cpu::avx512:
-        rule30_avx512(f, begin, begin_state);
+        rule30_avx512(f, begin, begin_state, interval);
         break;
       case cpu::avx2:
-        rule30_avx2(f, begin, begin_state);
+        rule30_avx2(f, begin, begin_state, interval);
         break;
       case cpu::scalar:
       case cpu::i128:
@@ -101,13 +112,13 @@ int main(int c, const char **argv) {
     else
       switch (inst) {
       case cpu::avx512:
-        rule30_avx512(f);
+        rule30_avx512(f, interval);
         break;
       case cpu::avx2:
-        rule30_avx2(f);
+        rule30_avx2(f, interval);
         break;
       case cpu::scalar:
-        rule30_scalar(f);
+        rule30_scalar(f, interval);
         break;
       case cpu::i128:
         if (f) {
@@ -119,12 +130,12 @@ int main(int c, const char **argv) {
   } else if (m == mode::certify) {
     switch (inst) {
     case cpu::avx512: {
-      certifier cert{certify_avx512, 8, cert_path};
+      certifier cert{certify_avx512, 8, cert_path, interval};
       cert.wait();
       break;
     }
     case cpu::avx2: {
-      certifier cert{certify_avx2, 4, cert_path};
+      certifier cert{certify_avx2, 4, cert_path, interval};
       cert.wait();
       break;
     }
