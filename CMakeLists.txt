@@ -9,3 +9,30 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set_source_files_properties(rule30_avx512.cpp PROPERTIES COMPILE_OPTIONS -march=x86-64-v4)
 add_executable(rule30 main.cpp rule30.cpp rule30_avx2.cpp rule30_avx512.cpp certifier.cpp)
 target_compile_options(rule30 PRIVATE -Wall -Wextra -march=x86-64-v3)
+
+option(ENABLE_UBSAN "Enable the undefined behavior sanitizer (-fsanitize=undefined)" OFF)
+
+if(ENABLE_UBSAN)
+  target_compile_options(rule30 PRIVATE -fsanitize=undefined)
+  target_link_options(rule30 PRIVATE -fsanitize=undefined)
+endif()
+
+option(BUILD_TESTS "Build the test executable" ON)
+
+if(BUILD_TESTS)
+  include(FetchContent)
+  FetchContent_Declare(
+    googletest
+    GIT_REPOSITORY https://github.com/google/googletest.git
+    GIT_TAG v1.18.0
+  )
+  FetchContent_MakeAvailable(googletest)
+
+  add_executable(test test.cpp rule30_avx512.cpp rule30_avx2.cpp rule30.cpp certifier.cpp)
+  target_compile_options(test PRIVATE -march=x86-64-v3)
+  target_link_libraries(test PRIVATE GTest::gtest_main)
+  if(ENABLE_UBSAN)
+    target_compile_options(test PRIVATE -fsanitize=undefined)
+    target_link_options(test PRIVATE -fsanitize=undefined)
+  endif()
+endif()
