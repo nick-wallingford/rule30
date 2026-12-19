@@ -1,8 +1,8 @@
 #include "rule30.hpp"
 #include <bit>
 #include <cstdint>
-#include <cstdio>
 #include <exception>
+#include <iostream>
 #include <print>
 
 // ---------------------------------------------------------------------------
@@ -54,7 +54,9 @@ static void report(uint64_t a, uint64_t b, uint64_t c, uint64_t i) {
   else
     n = std::countr_one(a) + 64 + 48;
 
-  if (0 > printf("%4d%4d %012lx %012lx %016lx\n", std::countr_one(i), n, a, b, c))
+  std::print("{:>4}{:>4} {:012x} {:012x} {:016x}\n", std::countr_one(i), n, a, b, c);
+  std::cout.flush();
+  if (!std::cout)
     std::terminate();
 }
 
@@ -80,6 +82,7 @@ uint32_t string_to_hex(std::string_view s) {
       r |= 10 + c - 'A';
     else {
       std::println("not a hex string: {}", s);
+      std::cout.flush();
       std::terminate();
     }
   }
@@ -87,17 +90,20 @@ uint32_t string_to_hex(std::string_view s) {
 }
 
 void rule30_128() {
-  puts("Performing 128 bit integer version");
+  std::println("Performing 128 bit integer version");
   // state size is 128 bits.
   // all bits of both elements are always valid.
 
   uint64_t a = 0, b = 1;
   for (uint64_t i = 0;;) {
     const uint64_t next = i + 1;
-    if (!(i & next))
-      if (0 > printf("%4d%4d %016lx %016lx\n", std::countr_one(i),
-                     b == 0xffff'ffff'ffff'ffffllu ? std::countr_one(a) + 64 : std::countr_one(b), a, b))
+    if (!(i & next)) {
+      std::print("{:>4}{:>4} {:016x} {:016x}\n", std::countr_one(i),
+                 b == 0xffff'ffff'ffff'ffffllu ? std::countr_one(a) + 64 : std::countr_one(b), a, b);
+      std::cout.flush();
+      if (!std::cout)
         std::terminate();
+    }
 // second one uses two shld instructions and one or instruction.
 // first one uses four shift instructions and 3 or instructions.
 // on my machine shld is very slow. ymmv.
@@ -112,7 +118,7 @@ void rule30_128() {
 }
 
 void rule30_scalar(save_state ss_func, uint64_t interval) {
-  puts("Performing scalar version");
+  std::println("Performing scalar version");
   // state size is 160 bits.
   // all 64 bits of c are always valid.
   // upper 48 bits of a and b are always valid.

@@ -2,7 +2,6 @@
 #include <array>
 #include <bit>
 #include <charconv>
-#include <cstdio>
 #include <exception>
 #include <iostream>
 #include <print>
@@ -19,7 +18,9 @@ void __attribute__((noinline)) report(__m256i x, uint64_t i) {
       n += std::countr_one(y);
       break;
     }
-  if (0 > printf("%4d%4d %08x %08x %08x %08x %08x\n", std::countr_one(i), n, a[4], a[3], a[2], a[1], a[0]))
+  std::print("{:>4}{:>4} {:08x} {:08x} {:08x} {:08x} {:08x}\n", std::countr_one(i), n, a[4], a[3], a[2], a[1], a[0]);
+  std::cout.flush();
+  if (!std::cout)
     std::terminate();
 }
 
@@ -83,7 +84,7 @@ static void __attribute__((noinline)) rule30_avx2(save_state ss_func, uint64_t i
 }
 
 void rule30_avx2(save_state ss_func, uint64_t interval) {
-  puts("Performing AVX2 version");
+  std::println("Performing AVX2 version");
   // state size is 160 bits.
   // first three elements are only valid for upper 32 bits.
   // final element is valid for all 64 bits.
@@ -104,9 +105,10 @@ void rule30_avx2(save_state ss_func, uint64_t interval) {
 void rule30_avx2(save_state ss_func, uint64_t i, const char s[40], uint64_t interval) {
   if (interval != (i & interval)) {
     std::println("initial state must be of the form {} * k - 1", interval);
+    std::cout.flush();
     std::terminate();
   }
-  puts("Performing AVX2 version");
+  std::println("Performing AVX2 version");
   rule30_avx2(ss_func, i, eval_to_vector(s), interval);
 }
 
@@ -215,5 +217,6 @@ void certify_avx2(const attested_state *states, uint64_t interval) {
       std::println("verified [{},{}]", begin_index, end_index);
     else
       std::println("verification failed on interval [{},{}].", begin_index, end_index);
+    std::cout.flush();
   }
 }

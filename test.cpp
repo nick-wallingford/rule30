@@ -1,10 +1,14 @@
 #include "rule30.hpp"
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <gtest/gtest-death-test.h>
+#include <unistd.h>
 #include <array>
 #include <bit>
-#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -14,27 +18,32 @@
 
 namespace {
 
-// capture everything written to stdout by fn between here and there.
+// capture everything written to standard output by fn between here and there.
+// std::print writes through the C stdio layer while std::cout writes through
+// the C++ stream layer, so swapping std::cout's streambuf alone is not enough;
+// we redirect the underlying file descriptor instead, which captures both.
 template <typename F>
 std::string capture_stdout(F &&fn) {
   std::fflush(stdout);
-  std::string captured;
-  FILE *save = stdout;
-  FILE *tmp = std::tmpfile();
-  if (!tmp)
-    return captured;
-  stdout = tmp;
+  std::string tmp = (std::filesystem::temp_directory_path() / "rule30_capture.txt").string();
+  const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd < 0)
+    return {};
+  const int saved = ::dup(STDOUT_FILENO);
+  ::dup2(fd, STDOUT_FILENO);
+  ::close(fd);
   {
     fn();
+    std::cout.flush();
     std::fflush(stdout);
-    stdout = save;
-    std::rewind(tmp);
-    char buf[256];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0)
-      captured.append(buf, n);
   }
-  std::fclose(tmp);
+  ::dup2(saved, STDOUT_FILENO);
+  ::close(saved);
+
+  std::string captured;
+  std::ifstream in{tmp};
+  captured.assign(std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{});
+  std::filesystem::remove(tmp);
   return captured;
 }
 
@@ -269,11 +278,10 @@ std::string write_cert_file(const std::vector<std::string> &lines) {
   static int counter = 0;
   const std::string path =
       (std::filesystem::temp_directory_path() / ("rule30_cert_test_" + std::to_string(counter++) + ".txt")).string();
-  std::FILE *f = std::fopen(path.c_str(), "w");
-  EXPECT_TRUE(f != nullptr);
+  std::ofstream f{path};
+  EXPECT_TRUE(f.is_open());
   for (const auto &l : lines)
-    std::fprintf(f, "%s\n", l.c_str());
-  std::fclose(f);
+    f << l << '\n';
   return path;
 }
 
@@ -302,17 +310,16 @@ namespace {
 
 // helpers that construct a certifier; used inside EXPECT_DEATH so that the
 // braced-init commas do not confuse the macro's argument parsing. The
-// certifier reports errors with std::println (stdout) and then calls
-// std::terminate(). gtest death tests match the child's stderr, which carries
-// the abort message; making stdout unbuffered ensures the std::println message
-// is flushed to the terminal before the abort.
+// helpers that construct a certifier; used inside EXPECT_DEATH so that the
+// braced-init commas do not confuse the macro's argument parsing. The
+// certifier reports errors with std::println and flushes std::cout before
+// calling std::terminate(); gtest matches the child's stderr, which carries the
+// abort message.
 void construct_cert(certify_function f, uint8_t n, const std::string &path, uint64_t interval) {
-  std::setbuf(stdout, nullptr);
   certifier c{f, n, path, interval};
   c.wait();
 }
 void construct_cert(certify_function f, uint8_t n, const std::string &path) {
-  std::setbuf(stdout, nullptr);
   certifier c{f, n, path};
   c.wait();
 }
@@ -412,11 +419,10 @@ TEST(IntervalValidation, BeginIndexMustMatchInterval) {
 
 TEST(IntervalValidation, BeginOverloadRejectsBadIndex) {
   // rule30_avx2(f, i, state, interval) terminates when the begin index does
-  // not match the interval form. The message goes to stdout; gtest matches the
-  // abort on stderr.
+  // not match the interval form. The message is flushed before the abort;
+  // gtest matches the abort on stderr.
   auto run = [] {
     const char *state = "0000000000000000000000000000000000000001";
-    std::setbuf(stdout, nullptr);
     rule30_avx2(nullptr, 0x10, state, 0xf);
   };
   EXPECT_DEATH((run()), "terminate called");

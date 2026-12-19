@@ -1,12 +1,14 @@
 #include "rule30.hpp"
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <print>
 
 certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path &p, uint64_t interval)
     : f{f}, count_per{n}, interval{interval} {
   if (n != 4 && n != 8) {
-    puts("count must be 4 or 8");
+    std::println("count must be 4 or 8");
+    std::cout.flush();
     std::terminate();
   }
 
@@ -15,12 +17,14 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
   for (std::string line; std::getline(file, line);) {
     if (line.size() < 42 || line[line.size() - 41] != ' ') {
       std::println("invalid line: {}", line);
+      std::cout.flush();
       std::terminate();
     }
 
     uint64_t x{};
     if (const auto [ptr, ec] = std::from_chars(line.data(), line.data() + line.size() - 41, x); ec != std::errc{}) {
       std::println("invalid line: {}", line);
+      std::cout.flush();
       std::terminate();
     }
 
@@ -30,6 +34,7 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
 
   if (prestates.empty()) {
     std::println("empty file");
+    std::cout.flush();
     std::terminate();
   }
 
@@ -42,6 +47,7 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
     uint64_t gap = x - prev;
     if (gap != interval + 1) {
       std::println("incorrect gap between {} and {}. Gap is {}, must be {}.", prev, x, gap, interval + 1);
+      std::cout.flush();
       std::terminate();
     }
     if (!(x & (x + 1))) {

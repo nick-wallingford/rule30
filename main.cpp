@@ -1,12 +1,12 @@
 #include "rule30.hpp"
 #include <cerrno>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <print>
 
 enum class cpu { avx512, avx2, scalar, i128 };
 enum class mode { search, certify };
@@ -14,15 +14,16 @@ enum class mode { search, certify };
 std::filesystem::path cert_path;
 
 static void usage() {
-  puts("usage:\n"
-       "  -avx512\n"
-       "  -avx2\n"
-       "  -scalar\n"
-       "  -128\n"
-       "  -state <filename>               saves state in order for independent certification\n"
-       "  -certify <filename>             checks valid certificate\n"
-       "  -begin <n> <40 char hex string> skip ahead to the given state\n"
-       "  -interval <n>                   checkpoint interval; must be of the form 2^k - 1");
+  std::println("usage:\n"
+               "  -avx512\n"
+               "  -avx2\n"
+               "  -scalar\n"
+               "  -128\n"
+               "  -state <filename>               saves state in order for independent certification\n"
+               "  -certify <filename>             checks valid certificate\n"
+               "  -begin <n> <40 char hex string> skip ahead to the given state\n"
+               "  -interval <n>                   checkpoint interval; must be of the form 2^k - 1");
+  std::cout.flush();
   std::terminate();
 }
 
@@ -35,7 +36,6 @@ static void save_state_func(uint64_t i, const std::array<uint32_t, 5> &a) {
 }
 
 int main(int c, const char **argv) {
-  setbuf(stdout, NULL);
   cpu inst = cpu::scalar;
   mode m = mode::search;
   save_state f = nullptr;
@@ -69,17 +69,17 @@ int main(int c, const char **argv) {
       begin_state = argv[i + 2];
 
       if (strlen(begin_state) != 40) {
-        puts("invalid state. must be 40 digits.");
+        std::println("invalid state. must be 40 digits.");
         return 2;
       }
       for (const char *x = begin_state; *x; ++x)
         if (!(('0' <= *x && *x <= '9') || ('a' <= *x && *x <= 'f') || ('A' <= *x && *x <= 'F'))) {
-          puts("invalid state. must be hexadecimal.");
+          std::println("invalid state. must be hexadecimal.");
           return 3;
         }
 
       if (begin <= 0) {
-        puts("invalid starting point.");
+        std::println("invalid starting point.");
         return 4;
       }
 
@@ -88,7 +88,7 @@ int main(int c, const char **argv) {
       errno = 0;
       const unsigned long long v = std::strtoull(argv[i], nullptr, 0);
       if (errno != 0 || v == 0 || ((v + 1) & v) != 0) {
-        puts("invalid interval. must be of the form 2^k - 1.");
+        std::println("invalid interval. must be of the form 2^k - 1.");
         return 8;
       }
       interval = v;
@@ -106,7 +106,7 @@ int main(int c, const char **argv) {
         break;
       case cpu::scalar:
       case cpu::i128:
-        puts("i128 and scalar mode cannot specify begin state");
+        std::println("i128 and scalar mode cannot specify begin state");
         return 5;
       }
     else
@@ -122,7 +122,7 @@ int main(int c, const char **argv) {
         break;
       case cpu::i128:
         if (f) {
-          puts("i128 mode cannot store states");
+          std::println("i128 mode cannot store states");
           return 1;
         }
         rule30_128();
@@ -140,11 +140,11 @@ int main(int c, const char **argv) {
       break;
     }
     default:
-      puts("only implemented avx2 and avx512");
+      std::println("only implemented avx2 and avx512");
       return 7;
     }
   } else {
-    puts("unimplemented");
+    std::println("unimplemented");
     return 6;
   }
 

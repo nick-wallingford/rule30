@@ -1,5 +1,5 @@
 #include "rule30.hpp"
-#include <cstdio>
+#include <iostream>
 #include <print>
 
 static constexpr int xor_or = _MM_TERNLOG_A ^ (_MM_TERNLOG_B | _MM_TERNLOG_C);
@@ -40,7 +40,7 @@ static void __attribute__((noinline)) rule30_avx512(save_state ss_func, uint64_t
 }
 
 void rule30_avx512(save_state ss_func, uint64_t interval) {
-  puts("Performing AVX512 version");
+  std::println("Performing AVX512 version");
   __m256i x = _mm256_setr_epi64x(0, 0, 0, 1);
   report(x, 0);
   x = rule30_avx512_step(x);
@@ -58,9 +58,10 @@ void rule30_avx512(save_state ss_func, uint64_t interval) {
 void rule30_avx512(save_state ss_func, uint64_t i, const char s[40], uint64_t interval) {
   if (interval != (i & interval)) {
     std::println("initial state must be of the form {} * k - 1", interval);
+    std::cout.flush();
     std::terminate();
   }
-  puts("Performing AVX512 version");
+  std::println("Performing AVX512 version");
   rule30_avx512(ss_func, i, eval_to_vector(s), interval);
 }
 
@@ -177,5 +178,6 @@ void certify_avx512(const attested_state *states, uint64_t interval) {
       std::println("verified [{},{}]", begin_index, end_index);
     else
       std::println("verification failed on interval [{},{}].", begin_index, end_index);
+    std::cout.flush();
   }
 }
