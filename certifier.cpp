@@ -3,7 +3,8 @@
 #include <map>
 #include <print>
 
-certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path &p) : f{f}, count_per{n} {
+certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path &p, uint64_t interval)
+    : f{f}, count_per{n}, interval{interval} {
   if (n != 4 && n != 8) {
     puts("count must be 4 or 8");
     std::terminate();
@@ -49,15 +50,15 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
         if (s[i] == 'f' || s[i] == 'F')
           value += 4;
         else {
-          uint8_t x = s[i];
-          if ('0' <= x && x <= '9')
-            x ^= '0';
-          else if ('a' <= x && x <= 'f')
-            x -= 'a' - 10;
-          else if ('A' <= x && x <= 'F')
-            x -= 'A' - 10;
+          uint8_t d = s[i];
+          if ('0' <= d && d <= '9')
+            d ^= '0';
+          else if ('a' <= d && d <= 'f')
+            d -= 'a' - 10;
+          else if ('A' <= d && d <= 'F')
+            d -= 'A' - 10;
 
-          for (; x & 1; x >>= 1)
+          for (; d & 1; d >>= 1)
             ++value;
           break;
         }
@@ -88,7 +89,7 @@ void certifier::run() {
       }
 
     lock.unlock();
-    f(a.data());
+    f(a.data(), interval);
   }
 }
 

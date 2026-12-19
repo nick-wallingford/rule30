@@ -5,6 +5,44 @@
 #include <exception>
 #include <print>
 
+// ---------------------------------------------------------------------------
+// scalar kernels
+//
+// The canonical 160-bit state is std::array<uint32_t, 5>. The scalar search
+// loop, however, keeps its working state as three uint64_t words (a, b, c):
+// the reconstituted state needs 192 bits of storage (the lower 16 bits of a
+// and b are revalidated each block but are not part of the 160-bit saved
+// state), so the array form is only used at the report/save boundaries.
+//
+// rule30_step / rule30_step_n below are pure 160-bit cellular-automaton
+// kernels over the array form. They are the reference implementation used by
+// the unit tests and by convert_state round-trips; the hot search loop in
+// rule30_scalar() steps a, b, c directly to stay bit-identical to the
+// historical output (the original steps three independent 64-bit words).
+// ---------------------------------------------------------------------------
+
+// one generation of rule 30 over the 160-bit array state.
+// bit i of s[i / 32] is the cell at position i (0 = most significant bit).
+state_t rule30_step(const state_t &s) {
+  state_t r{};
+  for (unsigned i = 0; i < 160; ++i) {
+    const uint32_t left = s[i / 32] & (1u << (31 - i % 32));
+    const uint32_t mid = s[(i + 1) / 32] & (1u << (31 - (i + 1) % 32));
+    const uint32_t right = s[(i + 2) / 32] & (1u << (31 - (i + 2) % 32));
+    const uint32_t v = left ^ (mid | right);
+    r[i / 32] |= v << (31 - i % 32);
+  }
+  return r;
+}
+
+// advance the array state by n generations.
+state_t rule30_step_n(const state_t &s, unsigned n) {
+  state_t r = s;
+  while (n--)
+    r = rule30_step(r);
+  return r;
+}
+
 static void report(uint64_t a, uint64_t b, uint64_t c, uint64_t i) {
   int n;
   b >>= 16;
@@ -20,8 +58,8 @@ static void report(uint64_t a, uint64_t b, uint64_t c, uint64_t i) {
     std::terminate();
 }
 
-std::array<uint32_t, 5> convert_state(uint64_t a, uint64_t b, uint64_t c) {
-  std::array<uint32_t, 5> retval;
+state_t convert_state(uint64_t a, uint64_t b, uint64_t c) {
+  state_t retval;
   retval[4] = static_cast<uint32_t>(c);
   retval[3] = static_cast<uint32_t>(c >> 32);
   retval[2] = static_cast<uint32_t>(b >> 16);
@@ -73,7 +111,7 @@ void rule30_128() {
   }
 }
 
-void rule30_scalar(save_state ss_func) {
+void rule30_scalar(save_state ss_func, uint64_t interval) {
   puts("Performing scalar version");
   // state size is 160 bits.
   // all 64 bits of c are always valid.
@@ -150,5 +188,3 @@ void rule30_scalar(save_state ss_func) {
       report(a, b, c, i);
   }
 }
-
-// void rule30_scalar(save_state, uint64_t, const char[40]) {}

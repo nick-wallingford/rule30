@@ -4,27 +4,31 @@
 
 static constexpr int xor_or = _MM_TERNLOG_A ^ (_MM_TERNLOG_B | _MM_TERNLOG_C);
 
-static void __attribute__((noinline)) rule30_avx512(save_state ss_func, uint64_t i, __m256i x) {
-  const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
+// one generation of rule 30 over the AVX512 lane state using a ternary logic
+// op (no reconstitute, no I/O).
+__m256i rule30_avx512_step(__m256i x) {
+  return _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
+}
 
+// advance the AVX512 state by n generations (n need not be a multiple of 16).
+__m256i rule30_avx512_step_n(__m256i x, unsigned n) {
+  while (n--)
+    x = rule30_avx512_step(x);
+  return x;
+}
+
+// one 16-generation block: n generations (multiple of 16) followed by the
+// reconstitute shuffle. no I/O, no state saving.
+__m256i rule30_avx512_block(__m256i x, unsigned n) {
+  const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
+  while (n--)
+    x = rule30_avx512_step(x);
+  return _mm256_permutevar8x32_epi32(x, shuffle);
+}
+
+static void __attribute__((noinline)) rule30_avx512(save_state ss_func, uint64_t i, __m256i x, uint64_t interval) {
   for (;;) {
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-    x = _mm256_permutevar8x32_epi32(x, shuffle);
+    x = rule30_avx512_block(x, 16);
     i += 16;
 
     const uint64_t next = i + 1;
@@ -35,43 +39,32 @@ static void __attribute__((noinline)) rule30_avx512(save_state ss_func, uint64_t
   }
 }
 
-void rule30_avx512(save_state ss_func) {
+void rule30_avx512(save_state ss_func, uint64_t interval) {
   puts("Performing AVX512 version");
   __m256i x = _mm256_setr_epi64x(0, 0, 0, 1);
   report(x, 0);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
+  x = rule30_avx512_step(x);
   report(x, 1);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
+  x = rule30_avx512_step_n(x, 2);
   report(x, 3);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
+  x = rule30_avx512_step_n(x, 4);
   report(x, 7);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
-  x = _mm256_ternarylogic_epi64(x, _mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2), xor_or);
+  x = rule30_avx512_step_n(x, 8);
   report(x, 15);
 
-  rule30_avx512(ss_func, 15, x);
+  rule30_avx512(ss_func, 15, x, interval);
 }
 
-void rule30_avx512(save_state ss_func, uint64_t i, const char s[40]) {
+void rule30_avx512(save_state ss_func, uint64_t i, const char s[40], uint64_t interval) {
   if (interval != (i & interval)) {
     std::println("initial state must be of the form {} * k - 1", interval);
     std::terminate();
   }
   puts("Performing AVX512 version");
-  rule30_avx512(ss_func, i, eval_to_vector(s));
+  rule30_avx512(ss_func, i, eval_to_vector(s), interval);
 }
 
-void certify_avx512(const attested_state *states) {
+void certify_avx512(const attested_state *states, uint64_t interval) {
   __m512i w, x, y, z;
   w = _mm512_inserti64x4(_mm512_castsi256_si512(eval_to_vector(std::get<1>(states[0]).data())),
                          eval_to_vector(std::get<1>(states[1]).data()), 1);

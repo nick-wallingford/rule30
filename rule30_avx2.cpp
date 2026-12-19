@@ -38,32 +38,41 @@ __m256i __attribute__((noinline)) eval_to_vector(const char *s) {
   return _mm256_setr_epi32(a[1], a[0], a[2], a[1], a[3], a[2], a[4], a[3]);
 }
 
-static void __attribute__((noinline)) rule30_avx2(save_state ss_func, uint64_t i, __m256i x) {
-  const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
+__m256i __attribute__((noinline)) eval_to_vector(const state_t &s) {
+  return _mm256_setr_epi32(static_cast<int32_t>(s[1]), static_cast<int32_t>(s[0]),
+                           static_cast<int32_t>(s[2]), static_cast<int32_t>(s[1]),
+                           static_cast<int32_t>(s[3]), static_cast<int32_t>(s[2]),
+                           static_cast<int32_t>(s[4]), static_cast<int32_t>(s[3]));
+}
 
+// one generation of rule 30 over the AVX2 lane state (no reconstitute, no I/O).
+__m256i rule30_avx2_step(__m256i x) {
+  return _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
+}
+
+// advance the AVX2 state by n generations (n need not be a multiple of 16).
+__m256i rule30_avx2_step_n(__m256i x, unsigned n) {
+  while (n--)
+    x = rule30_avx2_step(x);
+  return x;
+}
+
+// one 16-generation block: n generations (multiple of 16) followed by the
+// reconstitute shuffle that revalidates the lower 32 bits of the first three
+// lanes. no I/O, no state saving.
+__m256i rule30_avx2_block(__m256i x, unsigned n) {
+  const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
+  while (n--)
+    x = rule30_avx2_step(x);
+  return _mm256_permutevar8x32_epi32(x, shuffle);
+}
+
+static void __attribute__((noinline)) rule30_avx2(save_state ss_func, uint64_t i, __m256i x, uint64_t interval) {
   for (;;) {
     // update elements.
     // these 16 lines updates the upper 32 bit of all 4 elements
     // and the lower 32 bits of the final element.
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-    // reconstitute.
-    // this fixes the lower 32 bits of the first three elements.
-    x = _mm256_permutevar8x32_epi32(x, shuffle);
+    x = rule30_avx2_block(x, 16);
     i += 16;
     const uint64_t next = i + 1;
     if (!(next & interval) && ss_func) [[unlikely]]
@@ -73,46 +82,35 @@ static void __attribute__((noinline)) rule30_avx2(save_state ss_func, uint64_t i
   }
 }
 
-void rule30_avx2(save_state ss_func) {
+void rule30_avx2(save_state ss_func, uint64_t interval) {
   puts("Performing AVX2 version");
   // state size is 160 bits.
   // first three elements are only valid for upper 32 bits.
   // final element is valid for all 64 bits.
   __m256i x = _mm256_setr_epi64x(0, 0, 0, 1);
   report(x, 0);
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
+  x = rule30_avx2_step(x);
   report(x, 1);
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
+  x = rule30_avx2_step_n(x, 2);
   report(x, 3);
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
+  x = rule30_avx2_step_n(x, 4);
   report(x, 7);
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
-  x = _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));
+  x = rule30_avx2_step_n(x, 8);
   report(x, 15);
 
-  rule30_avx2(ss_func, 15, x);
+  rule30_avx2(ss_func, 15, x, interval);
 }
 
-void rule30_avx2(save_state ss_func, uint64_t i, const char s[40]) {
+void rule30_avx2(save_state ss_func, uint64_t i, const char s[40], uint64_t interval) {
   if (interval != (i & interval)) {
     std::println("initial state must be of the form {} * k - 1", interval);
     std::terminate();
   }
   puts("Performing AVX2 version");
-  rule30_avx2(ss_func, i, eval_to_vector(s));
+  rule30_avx2(ss_func, i, eval_to_vector(s), interval);
 }
 
-void certify_avx2(const attested_state *states) {
+void certify_avx2(const attested_state *states, uint64_t interval) {
   __m256i w, x, y, z;
   w = eval_to_vector(std::get<1>(states[0]).data());
   x = eval_to_vector(std::get<1>(states[1]).data());

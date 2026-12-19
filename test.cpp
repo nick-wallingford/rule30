@@ -1,3 +1,365 @@
+#include "rule30.hpp"
 #include <gtest/gtest.h>
+#include <gtest/gtest-death-test.h>
+#include <array>
+#include <bit>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
 
-TEST(none, none) {}
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// capture everything written to stdout by fn between here and there.
+template <typename F>
+std::string capture_stdout(F &&fn) {
+  std::fflush(stdout);
+  std::string captured;
+  FILE *save = stdout;
+  FILE *tmp = std::tmpfile();
+  if (!tmp)
+    return captured;
+  stdout = tmp;
+  {
+    fn();
+    std::fflush(stdout);
+    stdout = save;
+    std::rewind(tmp);
+    char buf[256];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0)
+      captured.append(buf, n);
+  }
+  std::fclose(tmp);
+  return captured;
+}
+
+const state_t kInitialState{0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000001u};
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// scalar array kernels
+// ---------------------------------------------------------------------------
+
+TEST(ScalarKernels, InitialStateSteps) {
+  // rule 30 from a single live cell: the low word fills with the classic
+  // rule-30 pattern for the first few generations.
+  state_t s = kInitialState;
+  EXPECT_EQ(s[4], 0x00000001u);
+
+  s = rule30_step(s);
+  EXPECT_EQ(s, (state_t{0, 0, 0, 0, 0x00000007u}));
+
+  s = rule30_step(s);
+  EXPECT_EQ(s, (state_t{0, 0, 0, 0, 0x0000007fu}));
+
+  s = rule30_step(s);
+  EXPECT_EQ(s, (state_t{0, 0, 0, 0, 0x00007fffu}));
+}
+
+TEST(ScalarKernels, StepNMatchesRepeatedStep) {
+  state_t a = kInitialState;
+  state_t b = kInitialState;
+  for (int i = 0; i < 40; ++i) {
+    a = rule30_step(a);
+    b = rule30_step_n(b, 1);
+    EXPECT_EQ(a, b) << "generation " << i;
+  }
+  // step_n(0) is the identity.
+  EXPECT_EQ(rule30_step_n(kInitialState, 0), kInitialState);
+  // step_n(8) == eight single steps.
+  EXPECT_EQ(rule30_step_n(kInitialState, 8), rule30_step_n(rule30_step_n(kInitialState, 4), 4));
+}
+
+TEST(ScalarKernels, StepIsDeterministic) {
+  state_t s = kInitialState;
+  for (int i = 0; i < 100; ++i)
+    s = rule30_step(s);
+  state_t copy = s;
+  for (int i = 0; i < 100; ++i)
+    copy = rule30_step(copy);
+  EXPECT_EQ(s, copy);
+}
+
+// ---------------------------------------------------------------------------
+// conversions
+// ---------------------------------------------------------------------------
+
+TEST(ConvertState, ScalarTripleRoundTrip) {
+  // convert_state(a, b, c) packs the three 64-bit words into the array form.
+  const uint64_t a = 0xdead'beef'cafe'babeull;
+  const uint64_t b = 0x1234'5678'9abc'def0ull;
+  const uint64_t c = 0x0f'ed'cb'a9'87'65'43'21ull;
+  const state_t s = convert_state(a, b, c);
+  EXPECT_EQ(s[0], static_cast<uint32_t>(a >> 32));
+  EXPECT_EQ(s[4], static_cast<uint32_t>(c));
+  EXPECT_EQ(s[3], static_cast<uint32_t>(c >> 32));
+}
+
+TEST(ConvertState, InitialStatePacksCorrectly) {
+  // a = 0, b = 0, c = 1 is the canonical initial state.
+  const state_t s = convert_state(0, 0, 1);
+  EXPECT_EQ(s, (state_t{0, 0, 0, 0, 1}));
+}
+
+TEST(ConvertState, Avx2VectorRoundTrip) {
+  // eval_to_vector(state_t) and convert_state(__m256i) are inverses on the
+  // valid bits.
+  const state_t s{0x0f'ed'cb'a9u, 0x87'65'43'21u, 0xdead'beefu, 0xcafe'babeu, 0x1234'5678u};
+  const __m256i v = eval_to_vector(s);
+  const state_t back = convert_state(v);
+  EXPECT_EQ(back, s);
+}
+
+TEST(ConvertState, EvalToVectorFromHexMatchesArrayForm) {
+  const char *hex = "0000000000000000000000000000000000000001";
+  const __m256i v = eval_to_vector(hex);
+  const state_t s = convert_state(v);
+  EXPECT_EQ(s, (state_t{0, 0, 0, 0, 1}));
+
+  const char *hex2 = "ffffffffffffffffffffffffffffffffffffffff";
+  const state_t s2 = convert_state(eval_to_vector(hex2));
+  EXPECT_EQ(s2, (state_t{0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu}));
+}
+
+TEST(StringToHex, ParsesAllDigits) {
+  EXPECT_EQ(string_to_hex("0"), 0u);
+  EXPECT_EQ(string_to_hex("f"), 15u);
+  EXPECT_EQ(string_to_hex("F"), 15u);
+  EXPECT_EQ(string_to_hex("a"), 10u);
+  EXPECT_EQ(string_to_hex("deadbeef"), 0xdeadbeefu);
+  EXPECT_EQ(string_to_hex("DEADBEEF"), 0xdeadbeefu);
+  EXPECT_EQ(string_to_hex("00000001"), 1u);
+}
+
+// ---------------------------------------------------------------------------
+// AVX2 kernels
+// ---------------------------------------------------------------------------
+
+TEST(Avx2Kernels, StepMatchesKnownLanes) {
+  __m256i x = _mm256_setr_epi64x(0, 0, 0, 1);
+  std::array<int32_t, 8> lanes;
+
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(lanes.data()), x);
+  EXPECT_EQ(lanes[6], 1); // the live cell sits in the low lane
+
+  x = rule30_avx2_step(x);
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(lanes.data()), x);
+  EXPECT_EQ(lanes[6], 0x7);
+
+  x = rule30_avx2_step_n(x, 14); // total 15 generations
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(lanes.data()), x);
+  EXPECT_EQ(lanes[6], static_cast<int32_t>(0x6f34be7f));
+}
+
+TEST(Avx2Kernels, StepNAvx512Equivalent) {
+  // the AVX2 and AVX512 single-generation kernels implement the same rule.
+  __m256i a = _mm256_setr_epi64x(0x1234'5678'9abc'def0ll, 0, 0, 1);
+  __m256i b = a;
+  a = rule30_avx2_step(a);
+  b = rule30_avx512_step(b);
+  std::array<int32_t, 8> ra, rb;
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(ra.data()), a);
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(rb.data()), b);
+  EXPECT_EQ(ra, rb);
+}
+
+TEST(Avx2Kernels, BlockEqualsStepsPlusShuffle) {
+  __m256i y = _mm256_setr_epi64x(0, 0, 0, 1);
+  const __m256i block = rule30_avx2_block(y, 16);
+
+  __m256i manual = rule30_avx2_step_n(y, 16);
+  const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
+  manual = _mm256_permutevar8x32_epi32(manual, shuffle);
+
+  std::array<int32_t, 8> r1, r2;
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(r1.data()), block);
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(r2.data()), manual);
+  EXPECT_EQ(r1, r2);
+}
+
+TEST(Avx2Kernels, BlockIsStepsPlusReconstitute) {
+  // rule30_avx2_block(x, n) advances n generations then applies the
+  // reconstitute shuffle exactly once. So a 32-generation block equals 32
+  // single steps followed by a single shuffle (NOT two 16-blocks, since each
+  // block reconstitutes independently).
+  __m256i y = _mm256_setr_epi64x(0, 0, 0, 1);
+  const __m256i once = rule30_avx2_block(y, 32);
+
+  __m256i manual = rule30_avx2_step_n(y, 32);
+  const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
+  manual = _mm256_permutevar8x32_epi32(manual, shuffle);
+
+  std::array<int32_t, 8> r1, r2;
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(r1.data()), once);
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(r2.data()), manual);
+  EXPECT_EQ(r1, r2);
+}
+
+// ---------------------------------------------------------------------------
+// AVX512 kernels
+// ---------------------------------------------------------------------------
+
+TEST(Avx512Kernels, StepMatchesKnownLanes) {
+  __m256i x = _mm256_setr_epi64x(0, 0, 0, 1);
+  std::array<int32_t, 8> lanes;
+  x = rule30_avx512_step(x);
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(lanes.data()), x);
+  EXPECT_EQ(lanes[6], 0x7);
+
+  x = rule30_avx512_step_n(x, 14);
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(lanes.data()), x);
+  EXPECT_EQ(lanes[6], static_cast<int32_t>(0x6f34be7f));
+}
+
+TEST(Avx512Kernels, BlockEqualsStepsPlusShuffle) {
+  __m256i y = _mm256_setr_epi64x(0, 0, 0, 1);
+  const __m256i block = rule30_avx512_block(y, 16);
+  __m256i manual = rule30_avx512_step_n(y, 16);
+  const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
+  manual = _mm256_permutevar8x32_epi32(manual, shuffle);
+  std::array<int32_t, 8> r1, r2;
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(r1.data()), block);
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(r2.data()), manual);
+  EXPECT_EQ(r1, r2);
+}
+
+// ---------------------------------------------------------------------------
+// report formatting (CLI-identical output)
+// ---------------------------------------------------------------------------
+
+TEST(Report, Avx2ReportMatchesCliFormat) {
+  // The first lines the AVX2 search loop prints. These must match the CLI
+  // output of `rule30 -avx2` exactly.
+  const std::string expected =
+      "   0   1 00000000 00000000 00000000 00000000 00000001\n"
+      "   1   3 00000000 00000000 00000000 00000000 00000007\n"
+      "   2   4 00000000 00000000 00000000 00000000 0000006f\n"
+      "   3   6 00000000 00000000 00000000 00000000 00006f3f\n"
+      "   4   7 00000000 00000000 00000000 00000000 6f34be7f\n";
+
+  const std::string out = capture_stdout([] {
+    __m256i x = _mm256_setr_epi64x(0, 0, 0, 1);
+    report(x, 0);
+    x = rule30_avx2_step(x);
+    report(x, 1);
+    x = rule30_avx2_step_n(x, 2);
+    report(x, 3);
+    x = rule30_avx2_step_n(x, 4);
+    report(x, 7);
+    x = rule30_avx2_step_n(x, 8);
+    report(x, 15);
+  });
+  EXPECT_EQ(out, expected);
+}
+
+// ---------------------------------------------------------------------------
+// certifier
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// write a cert file with the given lines and return its path.
+std::string write_cert_file(const std::vector<std::string> &lines) {
+  static int counter = 0;
+  const std::string path =
+      (std::filesystem::temp_directory_path() / ("rule30_cert_test_" + std::to_string(counter++) + ".txt")).string();
+  std::FILE *f = std::fopen(path.c_str(), "w");
+  EXPECT_TRUE(f != nullptr);
+  for (const auto &l : lines)
+    std::fprintf(f, "%s\n", l.c_str());
+  std::fclose(f);
+  return path;
+}
+
+} // namespace
+
+// The certifier constructor validates format and gaps, then spawns worker
+// threads that run the (potentially very slow) verification. To keep these
+// tests fast we use a tiny interval so verification terminates quickly, and
+// we always wait() for the threads.
+
+TEST(Certifier, AcceptsValidCertFile) {
+  // interval = 0xf: consecutive checkpoints differ by 16. Two valid lines.
+  const uint64_t small = 0xf;
+  const std::string path = write_cert_file({
+      "15 ffffffffffffffffffffffffffffffffffffffff",
+      "31 ffffffffffffffffffffffffffffffffffffffff",
+  });
+  {
+    certifier c{certify_avx2, 4, path, small};
+    c.wait();
+  }
+  std::remove(path.c_str());
+}
+
+namespace {
+
+// helpers that construct a certifier; used inside EXPECT_DEATH so that the
+// braced-init commas do not confuse the macro's argument parsing. The
+// certifier reports errors with std::println (stdout) and then calls
+// std::terminate(). gtest death tests match the child's stderr, which carries
+// the abort message; making stdout unbuffered ensures the std::println message
+// is flushed to the terminal before the abort.
+void construct_cert(certify_function f, uint8_t n, const std::string &path, uint64_t interval) {
+  std::setbuf(stdout, nullptr);
+  certifier c{f, n, path, interval};
+  c.wait();
+}
+void construct_cert(certify_function f, uint8_t n, const std::string &path) {
+  std::setbuf(stdout, nullptr);
+  certifier c{f, n, path};
+  c.wait();
+}
+
+} // namespace
+
+TEST(Certifier, RejectsBadGap) {
+  // two lines whose indices differ by something other than interval + 1.
+  const std::string path = write_cert_file({
+      "15 ffffffffffffffffffffffffffffffffffffffff",
+      "30 ffffffffffffffffffffffffffffffffffffffff",
+  });
+  // The certifier reports the problem on stdout and then calls
+  // std::terminate(); gtest matches the child's stderr, which carries the
+  // abort message. We additionally confirm the process really dies.
+  EXPECT_DEATH(construct_cert(certify_avx2, 4, path, 0xf), "terminate called");
+  std::remove(path.c_str());
+}
+
+TEST(Certifier, RejectsEmptyFile) {
+  const std::string path = write_cert_file({});
+  EXPECT_DEATH(construct_cert(certify_avx2, 4, path), "terminate called");
+  std::remove(path.c_str());
+}
+
+TEST(Certifier, RejectsMalformedLine) {
+  const std::string path = write_cert_file({"not a valid line"});
+  EXPECT_DEATH(construct_cert(certify_avx2, 4, path), "terminate called");
+  std::remove(path.c_str());
+}
+
+TEST(Certifier, RejectsBadCount) {
+  const std::string path = write_cert_file({"15 ffffffffffffffffffffffffffffffffffffffff"});
+  EXPECT_DEATH(construct_cert(certify_avx2, 5, path, 0xf), "terminate called");
+  std::remove(path.c_str());
+}
+
+TEST(Certifier, CustomIntervalGapCheck) {
+  // With interval = 0xf (15), valid consecutive checkpoints differ by 16.
+  const uint64_t small = 0xf;
+  const std::string good = write_cert_file({
+      "15 ffffffffffffffffffffffffffffffffffffffff",
+      "31 ffffffffffffffffffffffffffffffffffffffff",
+  });
+  {
+    certifier c{certify_avx2, 4, good, small};
+    c.wait();
+  }
+  std::remove(good.c_str());
+}
