@@ -286,7 +286,21 @@ checkpoint_file read_checkpoint_file(const std::filesystem::path &p) {
       std::terminate();
     }
 
-    entries.emplace(x, line.substr(line.size() - 40));
+    const std::string state = line.substr(line.size() - 40);
+    for (const char c : state)
+      if (!(('0' <= c && c <= '9') || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F'))) {
+        std::println("invalid line: {}", line);
+        std::cout.flush();
+        std::terminate();
+      }
+    // a repeated index is fine when it carries the same state; only a
+    // conflicting state for an index already seen is an error.
+    const auto [it, inserted] = entries.emplace(x, state);
+    if (!inserted && it->second != state) {
+      std::println("conflicting states for checkpoint index: {}", x);
+      std::cout.flush();
+      std::terminate();
+    }
   }
 
   if (entries.empty()) {

@@ -1,4 +1,5 @@
 #include "rule30.hpp"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -29,7 +30,20 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
     }
 
     std::string_view sv{line.data() + line.size() - 40, 40};
-    prestates.emplace(x, sv);
+    for (const char c : sv)
+      if (!(('0' <= c && c <= '9') || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F'))) {
+        std::println("invalid line: {}", line);
+        std::cout.flush();
+        std::terminate();
+      }
+    // a repeated index is fine when it carries the same state; only a
+    // conflicting state for an index already seen is an error.
+    const auto [it, inserted] = prestates.emplace(x, sv);
+    if (!inserted && it->second != sv) {
+      std::println("conflicting states for checkpoint index: {}", x);
+      std::cout.flush();
+      std::terminate();
+    }
   }
 
   if (prestates.empty()) {
@@ -107,28 +121,33 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
   }
   interval = detected;
 
-  threads.reserve(std::thread::hardware_concurrency());
+  // hardware_concurrency() may return 0 when the count is unknown; still
+  // spawn at least one worker so wait() does not return before verifying.
+  const unsigned workers = std::max(1u, std::thread::hardware_concurrency());
+  threads.reserve(workers);
 
-  for (uint64_t i = threads.capacity(); i--;)
+  for (unsigned i = 0; i < workers; ++i)
     threads.emplace_back([this]() { run(); });
 }
 
 void certifier::run() {
   for (;;) {
-    std::unique_lock lock{m};
-    if (states.empty())
-      return;
-
-    std::array<attested_state, 8> a;
-    for (uint8_t i = 0; i < count_per; i++)
+    std::array<attested_state, 8> a{};
+    {
+      std::unique_lock lock{m};
       if (states.empty())
-        a[i] = a[i - 1];
-      else {
-        a[i] = states.back();
+        return;
+
+      size_t n = 0;
+      while (n < count_per && !states.empty()) {
+        a[n++] = states.back();
         states.pop_back();
       }
-
-    lock.unlock();
+      // pad a short final batch by repeating its last entry, so the
+      // certify function always sees count_per states.
+      if (n < count_per)
+        std::fill(a.begin() + static_cast<std::ptrdiff_t>(n), a.begin() + count_per, a[n - 1]);
+    }
     f(a.data(), interval);
   }
 }

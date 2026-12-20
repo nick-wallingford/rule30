@@ -2,6 +2,13 @@ cmake_minimum_required(VERSION 4.3)
 
 project(rule30 LANGUAGES CXX)
 
+# default to an optimized build: without an explicit -DCMAKE_BUILD_TYPE a
+# fresh configure would otherwise produce -O0 binaries (and meaningless
+# benchmarks).
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)

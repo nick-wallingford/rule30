@@ -189,9 +189,9 @@ __m256i rule30_avx512_skip2_step_n(__m256i x, uint64_t n) {
 // for s = 1..5 (the two-generation flip of the window starting at x_s), the
 // row after two generations is y_k = x_k ^ F_{k+1} for k = 1..4, and the
 // second two-generation flip is ~(y_1 ^ y_2) & (y_3 | y_4). the result is
-// x ^ F_1 ^ (second flip). every three-input subexpression (each d_s, each
-// F_s, and the second flip) is computed with one _mm256_ternarylogic_epi64;
-// only the y_k and the final combination use plain xors.
+// x ^ F_1 ^ (second flip). each F_s and the second flip is computed with one
+// _mm256_ternarylogic_epi64; the d_s, y_k and final combination use plain
+// xors.
 static inline __m256i skip4(__m256i x) {
   const __m256i x1 = _mm256_add_epi64(x, x);
   const __m256i x2 = _mm256_slli_epi64(x, 2);
@@ -345,71 +345,34 @@ void certify_avx512(const attested_state *states, uint64_t interval) {
                          eval_to_vector(std::get<1>(states[7]).data()), 1);
   const __m512i shuffle = _mm512_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7, 11, 9, 13, 11, 15, 13, 14, 15);
 
+  // one generation of rule 30 over a packed pair of 256-bit lanes.
+  auto step512 = [](__m512i v) {
+    return _mm512_ternarylogic_epi64(v, _mm512_add_epi64(v, v), _mm512_slli_epi64(v, 2), xor_or);
+  };
+
+  // step (interval + 1) generations in 16-generation blocks (with a
+  // reconstitute shuffle after each), then the remainder (< 16) with one
+  // final shuffle. the remainder need not be zero: interval + 1 is only
+  // known to be a power of two.
   for (uint64_t i = (interval + 1) >> 4; i--;) {
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
-    w = _mm512_ternarylogic_epi64(w, _mm512_add_epi64(w, w), _mm512_slli_epi64(w, 2), xor_or);
-    x = _mm512_ternarylogic_epi64(x, _mm512_add_epi64(x, x), _mm512_slli_epi64(x, 2), xor_or);
-    y = _mm512_ternarylogic_epi64(y, _mm512_add_epi64(y, y), _mm512_slli_epi64(y, 2), xor_or);
-    z = _mm512_ternarylogic_epi64(z, _mm512_add_epi64(z, z), _mm512_slli_epi64(z, 2), xor_or);
+    for (int k = 0; k < 16; ++k) {
+      w = step512(w);
+      x = step512(x);
+      y = step512(y);
+      z = step512(z);
+    }
+    w = _mm512_permutexvar_epi32(shuffle, w);
+    x = _mm512_permutexvar_epi32(shuffle, x);
+    y = _mm512_permutexvar_epi32(shuffle, y);
+    z = _mm512_permutexvar_epi32(shuffle, z);
+  }
+  if (const uint64_t rem = (interval + 1) & 15; rem) {
+    for (uint64_t k = 0; k < rem; ++k) {
+      w = step512(w);
+      x = step512(x);
+      y = step512(y);
+      z = step512(z);
+    }
     w = _mm512_permutexvar_epi32(shuffle, w);
     x = _mm512_permutexvar_epi32(shuffle, x);
     y = _mm512_permutexvar_epi32(shuffle, y);

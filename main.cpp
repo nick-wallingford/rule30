@@ -65,14 +65,14 @@ int main(int c, const char **argv) {
       inst = cpu::scalar;
     else if (!strcmp(argv[i], "-128"))
       inst = cpu::i128;
-    else if (!strcmp(argv[i], "-state") && ++i < c) {
+    else if (!strcmp(argv[i], "-state") && i + 1 < c) {
       m = mode::search;
-      cert_path = argv[i];
+      cert_path = argv[++i];
       f = save_state_func;
       got_state = true;
-    } else if (!strcmp(argv[i], "-certify") && ++i < c) {
+    } else if (!strcmp(argv[i], "-certify") && i + 1 < c) {
       m = mode::certify;
-      cert_path = argv[i];
+      cert_path = argv[++i];
       got_certify = true;
     } else if (!strcmp(argv[i], "-begin") && i + 2 < c) {
       begin = std::atoll(argv[i + 1]);
@@ -94,11 +94,11 @@ int main(int c, const char **argv) {
       }
 
       i += 2;
-    } else if (!strcmp(argv[i], "-continue") && ++i < c) {
+    } else if (!strcmp(argv[i], "-continue") && i + 1 < c) {
       // resume from the largest checkpoint in the file: read it, infer the
       // interval, and continue from the highest-index state as if -begin had
       // been given. new checkpoints are appended to the same file.
-      cert_path = argv[i];
+      cert_path = argv[++i];
       const checkpoint_file cf = read_checkpoint_file(cert_path);
 
       const auto largest = std::prev(cf.entries.end());
@@ -108,10 +108,14 @@ int main(int c, const char **argv) {
       interval = cf.interval;
       f = save_state_func;
       got_continue = true;
-    } else if (!strcmp(argv[i], "-interval") && ++i < c) {
+    } else if (!strcmp(argv[i], "-interval") && i + 1 < c) {
       errno = 0;
-      const unsigned long long v = std::strtoull(argv[i], nullptr, 0);
-      if (errno != 0 || v == 0 || v < MIN_INTERVAL || ((v + 1) & v) != 0) {
+      char *end = nullptr;
+      const unsigned long long v = std::strtoull(argv[++i], &end, 0);
+      // reject trailing junk, overflow, and v == ULLONG_MAX (where v + 1
+      // would wrap and make the power-of-two test below pass vacuously).
+      if (errno != 0 || end == argv[i] || *end != '\0' || v == 0 || v < MIN_INTERVAL ||
+          v + 1 <= v || ((v + 1) & v) != 0) {
         std::println("invalid interval. must be of the form 2^k - 1 and at least {}.", MIN_INTERVAL);
         return 8;
       }

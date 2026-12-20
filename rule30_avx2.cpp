@@ -186,71 +186,29 @@ void certify_avx2(const attested_state *states, uint64_t interval) {
   z = eval_to_vector(std::get<1>(states[3]).data());
   __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
 
+  // step (interval + 1) generations in 16-generation blocks (with a
+  // reconstitute shuffle after each), then the remainder (< 16) with one
+  // final shuffle. the remainder need not be zero: interval + 1 is only
+  // known to be a power of two.
   for (uint64_t i = (interval + 1) >> 4; i--;) {
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
-    w = _mm256_xor_si256(w, (_mm256_or_si256(_mm256_add_epi64(w, w), _mm256_slli_epi64(w, 2))));
-    x = _mm256_xor_si256(x, (_mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2))));
-    y = _mm256_xor_si256(y, (_mm256_or_si256(_mm256_add_epi64(y, y), _mm256_slli_epi64(y, 2))));
-    z = _mm256_xor_si256(z, (_mm256_or_si256(_mm256_add_epi64(z, z), _mm256_slli_epi64(z, 2))));
+    for (int k = 0; k < 16; ++k) {
+      w = rule30_avx2_step(w);
+      x = rule30_avx2_step(x);
+      y = rule30_avx2_step(y);
+      z = rule30_avx2_step(z);
+    }
+    w = _mm256_permutevar8x32_epi32(w, shuffle);
+    x = _mm256_permutevar8x32_epi32(x, shuffle);
+    y = _mm256_permutevar8x32_epi32(y, shuffle);
+    z = _mm256_permutevar8x32_epi32(z, shuffle);
+  }
+  if (const uint64_t rem = (interval + 1) & 15; rem) {
+    for (uint64_t k = 0; k < rem; ++k) {
+      w = rule30_avx2_step(w);
+      x = rule30_avx2_step(x);
+      y = rule30_avx2_step(y);
+      z = rule30_avx2_step(z);
+    }
     w = _mm256_permutevar8x32_epi32(w, shuffle);
     x = _mm256_permutevar8x32_epi32(x, shuffle);
     y = _mm256_permutevar8x32_epi32(y, shuffle);

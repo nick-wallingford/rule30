@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <random>
@@ -719,6 +720,78 @@ TEST(Certifier, AcceptsValidCertFile) {
   std::remove(path.c_str());
 }
 
+TEST(Certifier, AcceptsDuplicateIdenticalLines) {
+  // a repeated index carrying the same state is not an error.
+  const std::string path = write_cert_file({
+      "15 ffffffffffffffffffffffffffffffffffffffff",
+      "15 ffffffffffffffffffffffffffffffffffffffff",
+      "31 ffffffffffffffffffffffffffffffffffffffff",
+  });
+  {
+    certifier c{certify_avx2, 4, path};
+    c.wait();
+  }
+  std::remove(path.c_str());
+}
+
+TEST(Certifier, RejectsConflictingDuplicate) {
+  // the same index with two different states is an error.
+  const std::string path = write_cert_file({
+      "15 0000000000000000000000000000000000000001",
+      "15 0000000000000000000000000000000000000002",
+      "31 0000000000000000000000000000000000000003",
+  });
+  auto run = [&] {
+    certifier c{certify_avx2, 4, path};
+    c.wait();
+  };
+  EXPECT_DEATH(run(), "terminate called");
+  std::remove(path.c_str());
+}
+
+namespace {
+
+// hex form of a state, for certify_* attested_state inputs.
+std::string state_hex(const state_t &s) {
+  return std::format("{:08x}{:08x}{:08x}{:08x}{:08x}", s[0], s[1], s[2], s[3], s[4]);
+}
+
+} // namespace
+
+TEST(Certifier, Avx2VerifiesInterval7) {
+  // interval + 1 = 8 is not a multiple of 16, so this exercises the
+  // remainder path in certify_avx2 (previously it stepped zero blocks and
+  // compared the prestate directly against the end state).
+  const state_t begin{0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu};
+  const std::string begin_hex = state_hex(begin);
+  const std::string end_hex = state_hex(rule30_step_n(begin, 8));
+  std::array<attested_state, 4> states{};
+  for (auto &s : states)
+    s = std::make_tuple(8u, std::string_view{begin_hex}, std::string_view{end_hex});
+  certify_avx2(states.data(), 7);
+}
+
+TEST(Certifier, Avx512VerifiesInterval7) {
+  const state_t begin{0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu};
+  const std::string begin_hex = state_hex(begin);
+  const std::string end_hex = state_hex(rule30_step_n(begin, 8));
+  std::array<attested_state, 8> states{};
+  for (auto &s : states)
+    s = std::make_tuple(8u, std::string_view{begin_hex}, std::string_view{end_hex});
+  certify_avx512(states.data(), 7);
+}
+
+TEST(Certifier, Avx2VerifiesInterval15) {
+  // the multiple-of-16 path, for completeness.
+  const state_t begin{0xdead'beefu, 0x1234'5678u, 0x9abc'def0u, 0x5555'5555u, 0xaaaa'aaaau};
+  const std::string begin_hex = state_hex(begin);
+  const std::string end_hex = state_hex(rule30_step_n(begin, 16));
+  std::array<attested_state, 4> states{};
+  for (auto &s : states)
+    s = std::make_tuple(16u, std::string_view{begin_hex}, std::string_view{end_hex});
+  certify_avx2(states.data(), 15);
+}
+
 namespace {
 
 // helper that constructs a certifier; used inside EXPECT_DEATH so that the
@@ -845,6 +918,39 @@ TEST(ReadCheckpointFile, RejectsSingleEntry) {
 
 TEST(ReadCheckpointFile, RejectsMalformedLine) {
   const std::string path = write_cert_file({"not a valid line"});
+  EXPECT_DEATH((read_cf(path)), "terminate called");
+  std::remove(path.c_str());
+}
+
+TEST(ReadCheckpointFile, AcceptsDuplicateIdenticalIndex) {
+  // a repeated index carrying the same state is not an error.
+  const std::string path = write_cert_file({
+      "15 0000000000000000000000000000000000000001",
+      "15 0000000000000000000000000000000000000001",
+      "31 0000000000000000000000000000000000000002",
+  });
+  const checkpoint_file cf = read_checkpoint_file(path);
+  EXPECT_EQ(cf.interval, 0xfu);
+  EXPECT_EQ(cf.entries.size(), 2u);
+  std::remove(path.c_str());
+}
+
+TEST(ReadCheckpointFile, RejectsDuplicateIndex) {
+  // the same index with two different states is an error.
+  const std::string path = write_cert_file({
+      "15 0000000000000000000000000000000000000001",
+      "15 0000000000000000000000000000000000000002",
+      "31 0000000000000000000000000000000000000003",
+  });
+  EXPECT_DEATH((read_cf(path)), "terminate called");
+  std::remove(path.c_str());
+}
+
+TEST(ReadCheckpointFile, RejectsNonHexState) {
+  const std::string path = write_cert_file({
+      "15 00000000000000000000000000000000000000zz",
+      "31 0000000000000000000000000000000000000002",
+  });
   EXPECT_DEATH((read_cf(path)), "terminate called");
   std::remove(path.c_str());
 }
