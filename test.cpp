@@ -365,6 +365,146 @@ TEST(Avx512Kernels, BlockEqualsStepsPlusShuffle) {
 }
 
 // ---------------------------------------------------------------------------
+// AVX512 skip2 kernel (two-generation closed form, 16-generation blocks)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// lane-wise equality for two __m256i values: both step_n variants reconstitute
+// with the same shuffle, so a correct skip2 advance must match step_n in
+// every lane, not only on the valid 160 bits.
+bool lanes_equal(__m256i a, __m256i b) {
+  std::array<int32_t, 8> ra, rb;
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(ra.data()), a);
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(rb.data()), b);
+  return ra == rb;
+}
+
+} // namespace
+
+TEST(Avx512Skip2Kernels, StepMatchesKnownLanes) {
+  __m256i x = _mm256_setr_epi64x(0, 0, 0, 1);
+  std::array<int32_t, 8> lanes;
+
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(lanes.data()), x);
+  EXPECT_EQ(lanes[6], 1); // the live cell sits in the low lane
+
+  x = rule30_avx512_skip2_step_n(x, 1); // odd remainder: skip2 chain + 1 step
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(lanes.data()), x);
+  EXPECT_EQ(lanes[6], 0x7);
+
+  x = rule30_avx512_skip2_step_n(x, 1); // total 2 generations
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(lanes.data()), x);
+  EXPECT_EQ(lanes[6], 0x19);
+
+  x = rule30_avx512_skip2_step_n(x, 1); // total 3 generations
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(lanes.data()), x);
+  EXPECT_EQ(lanes[6], 0x6f);
+
+  x = rule30_avx512_skip2_step_n(x, 12); // total 15 generations
+  _mm256_storeu_si256(reinterpret_cast<__m256i *>(lanes.data()), x);
+  EXPECT_EQ(lanes[6], static_cast<int32_t>(0x6f34be7f));
+
+  x = rule30_avx512_skip2_step_n(x, 1); // total 16 generations: one full block
+  EXPECT_TRUE(lanes_equal(x, rule30_avx512_step_n(_mm256_setr_epi64x(0, 0, 0, 1), 16)));
+}
+
+TEST(Avx512Skip2Kernels, IdentityForZero) {
+  __m256i x = _mm256_setr_epi64x(0x1234'5678'9abc'def0ll, 0, 0, 1);
+  EXPECT_TRUE(lanes_equal(rule30_avx512_skip2_step_n(x, 0), x));
+  EXPECT_TRUE(lanes_equal(rule30_avx512_skip2_step_n(_mm256_setzero_si256(), 0),
+                          _mm256_setzero_si256()));
+}
+
+TEST(Avx512Skip2Kernels, MatchesRepeatedStep) {
+  // every n in [0, 40] (both parities, and remainders crossing the first
+  // 16-generation block boundary) must equal n single steps.
+  __m256i x = _mm256_setr_epi64x(0xdead'beef'cafe'babeull, 0x1234'5678'9abc'def0ull, 0x0f'ed'cb'a9'87'65'43'21ull, 1);
+  // n <= 16: n bare single steps followed by one reconstitute shuffle,
+  // exactly as rule30_avx512_step_n does for a single block.
+  const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
+  for (unsigned n = 0; n <= 16; ++n) {
+    __m256i manual = x;
+    for (unsigned k = 0; k < n; ++k)
+      manual = rule30_avx512_step(manual);
+    if (n > 0)
+      manual = _mm256_permutevar8x32_epi32(manual, shuffle);
+    EXPECT_TRUE(lanes_equal(rule30_avx512_skip2_step_n(x, n), manual)) << "n = " << n;
+  }
+  // n > 16: a single rule30_avx512_step_n call (chunked calls leave the
+  // duplicate lanes stale, so they are not a lane-wise reference).
+  for (unsigned n = 17; n <= 40; ++n)
+    EXPECT_TRUE(lanes_equal(rule30_avx512_skip2_step_n(x, n), rule30_avx512_step_n(x, n)))
+        << "n = " << n;
+}
+
+TEST(Avx512Skip2Kernels, ConvergesToStepNForRandomStates) {
+  // convergence: for random 160-bit states, the skip2 kernel must agree with
+  // rule30_avx512_step_n (and with the scalar and AVX2 kernels) for every n
+  // in [0, 200], covering all residues mod 16 and several 16-blocks.
+  std::mt19937 rng(20241220);
+  std::uniform_int_distribution<uint32_t> word(0, 0xffff'ffffu);
+  for (int trial = 0; trial < 8; ++trial) {
+    state_t s;
+    for (auto &w : s)
+      w = word(rng);
+    const __m256i v = eval_to_vector(s);
+    for (unsigned n = 0; n <= 200; ++n) {
+      const state_t got = convert_state(rule30_avx512_skip2_step_n(v, n));
+      EXPECT_EQ(got, convert_state(rule30_avx512_step_n(v, n)))
+          << "trial " << trial << " n = " << n;
+      EXPECT_EQ(got, convert_state(rule30_avx2_step_n(v, n)))
+          << "trial " << trial << " n = " << n;
+      EXPECT_EQ(got, rule30_step_n(s, n)) << "trial " << trial << " n = " << n;
+      EXPECT_EQ(got, rule30_skip2_step_n(s, n)) << "trial " << trial << " n = " << n;
+    }
+  }
+}
+
+TEST(Avx512Skip2Kernels, ConvergesForEdgeStates) {
+  // structured states that stress the word boundaries and the reconstitute
+  // shuffle: all zero, all ones, alternating bits, and one word set at a time.
+  const state_t states[] = {
+      state_t{0, 0, 0, 0, 0},
+      state_t{0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu},
+      state_t{0x5555'5555u, 0xaaaa'aaaau, 0x5555'5555u, 0xaaaa'aaaau, 0x5555'5555u},
+      state_t{0xffff'ffffu, 0, 0, 0, 0},
+      state_t{0, 0xffff'ffffu, 0, 0, 0},
+      state_t{0, 0, 0xffff'ffffu, 0, 0},
+      state_t{0, 0, 0, 0xffff'ffffu, 0},
+      state_t{0, 0, 0, 0, 0xffff'ffffu},
+      state_t{0, 0, 0, 0, 1},
+  };
+  for (const state_t &s : states) {
+    const __m256i v = eval_to_vector(s);
+    for (unsigned n = 0; n <= 80; ++n) {
+      EXPECT_TRUE(lanes_equal(rule30_avx512_skip2_step_n(v, n), rule30_avx512_step_n(v, n)))
+          << "n = " << n;
+      EXPECT_EQ(convert_state(rule30_avx512_skip2_step_n(v, n)), rule30_step_n(s, n))
+          << "n = " << n;
+    }
+  }
+}
+
+TEST(Avx512Skip2Kernels, SplitsAcrossBlocks) {
+  // skipping in pieces must compose, including splits that land on odd
+  // remainders and straddle 16-generation block boundaries.
+  std::mt19937 rng(99);
+  std::uniform_int_distribution<uint32_t> word(0, 0xffff'ffffu);
+  state_t s;
+  for (auto &w : s)
+    w = word(rng);
+  const __m256i v = eval_to_vector(s);
+  for (unsigned a : {0u, 1u, 2u, 3u, 15u, 16u, 17u, 33u, 47u}) {
+    for (unsigned b : {0u, 1u, 2u, 3u, 14u, 16u, 31u}) {
+      EXPECT_TRUE(lanes_equal(rule30_avx512_skip2_step_n(rule30_avx512_skip2_step_n(v, a), b),
+                              rule30_avx512_step_n(v, a + b)))
+          << "a = " << a << " b = " << b;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // scalar / avx2 / avx512 / 128-bit step_n cross-validation
 // ---------------------------------------------------------------------------
 

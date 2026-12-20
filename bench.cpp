@@ -102,4 +102,18 @@ static void BM_Avx512StepN(benchmark::State &st) {
 }
 BENCHMARK(BM_Avx512StepN) STEP_SIZES;
 
+// ---------------------------------------------------------------------------
+// AVX512 skip2 step_n (256-bit vector, two-generation closed form, 16-gen blocks)
+// ---------------------------------------------------------------------------
+static void BM_Avx512Skip2StepN(benchmark::State &st) {
+  const uint64_t n = static_cast<uint64_t>(st.range(0));
+  const __m256i v = eval_to_vector(bench_state());
+  __m256i result;
+  for (auto _ : st) {
+    result = rule30_avx512_skip2_step_n(v, n);
+    benchmark::DoNotOptimize(result);
+  }
+}
+BENCHMARK(BM_Avx512Skip2StepN) STEP_SIZES;
+
 BENCHMARK_MAIN();
