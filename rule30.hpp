@@ -60,6 +60,19 @@ uint32_t string_to_hex(std::string_view);
 state_t rule30_step(const state_t &);
 state_t rule30_step_n(const state_t &, uint64_t n);
 
+// skip-ahead variant: advances two generations per block using the closed
+// form  new[p] = old[p] ^ ((old[p-1] == old[p-2]) & (old[p-3] | old[p-4]))
+// (in LSB-first bit terms; see rule30_skip2_step_n in rule30.cpp), then a
+// single generation for an odd remainder. same semantics as rule30_step_n.
+state_t rule30_skip2_step_n(const state_t &, uint64_t n);
+
+// skip-ahead variant: advances four generations per block as two chained
+// two-generation skips, reconstituting only once per block (the dependency
+// radius is 8, so only the low 8 bits of a and b go stale), then falls back
+// to rule30_skip2_step_n's two-generation and single-generation paths for
+// the remainder. same semantics as rule30_step_n.
+state_t rule30_skip4_step_n(const state_t &, uint64_t n);
+
 // AVX2 kernels (single generation per call; no reporting, no saving)
 __m256i rule30_avx2_step(__m256i);
 __m256i rule30_avx2_step_n(__m256i, uint64_t n);

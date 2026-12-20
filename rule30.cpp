@@ -122,6 +122,101 @@ state_t rule30_step_n(const state_t &s, uint64_t n) {
   return convert_state(a, b, c);
 }
 
+// one two-generation skip over a single 64-bit word, in the same shift-left
+// orientation as the one-generation update (x ^= x << 1 | x << 2). writing
+// x1 = x << 1, x2 = x << 2, x3 = x << 3, x4 = x << 4, two generations give
+//   new = x ^ ((~(x1 ^ x2)) & (x3 | x4))
+// i.e. bit p flips iff old[p-1] == old[p-2] and (old[p-3] | old[p-4]) is set.
+// this uses only the old word, so callers must evaluate all words before
+// storing any of them. as with the one-generation update, the low bits of a
+// word (which would need neighbours from the next word) come out wrong and
+// are reconstituted by the caller.
+static uint64_t skip2_word(uint64_t x) {
+  const uint64_t x1 = x << 1;
+  const uint64_t x2 = x << 2;
+  const uint64_t x3 = x << 3;
+  const uint64_t x4 = x << 4;
+  return x ^ ((~(x1 ^ x2)) & (x3 | x4));
+}
+
+// advance the array state by n generations in blocks of two, using the
+// closed two-generation form above, then one generation for an odd
+// remainder. the words are packed, skipped and converted exactly as in
+// rule30_step_n, with the same reconstitute after each block (the low 16
+// bits of a and b are revalidated from the high 16 bits of b and c).
+state_t rule30_skip2_step_n(const state_t &s, uint64_t n) {
+  uint64_t a, b, c;
+  pack_state(s, a, b, c);
+
+  for (; n >= 2; n -= 2) {
+    a = skip2_word(a);
+    b = skip2_word(b);
+    c = skip2_word(c);
+
+    // reconstitute. this revalidates the low 16 bits of a and b.
+    a &= 0xffff'ffff'ffff'0000llu;
+    a |= b >> 48;
+    b &= 0xffff'ffff'ffff'0000llu;
+    b |= c >> 48;
+  }
+
+  // step the remaining generation (if any) one at a time.
+  for (; n; --n) {
+    a ^= a << 1 | a << 2;
+    b ^= b << 1 | b << 2;
+    c ^= c << 1 | c << 2;
+  }
+
+  return convert_state(a, b, c);
+}
+
+// advance the array state by n generations in blocks of four. each block is
+// two chained two-generation skips with a single reconstitute: after the
+// first skip only the low 4 bits of a and b are stale, after the second only
+// the low 8 bits are, and the reconstitute restores the low 16 bits of both
+// from the high 16 bits of b and c, which are correct throughout. the
+// remainder (< 4) uses one two-generation skip (with reconstitute) if n >= 2
+// and one single generation otherwise, as in rule30_skip2_step_n.
+state_t rule30_skip4_step_n(const state_t &s, uint64_t n) {
+  uint64_t a, b, c;
+  pack_state(s, a, b, c);
+
+  for (; n >= 4; n -= 4) {
+    a = skip2_word(skip2_word(a));
+    b = skip2_word(skip2_word(b));
+    c = skip2_word(skip2_word(c));
+
+    // reconstitute once per four generations. this revalidates the low 16
+    // bits of a and b (only the low 8 were stale).
+    a &= 0xffff'ffff'ffff'0000llu;
+    a |= b >> 48;
+    b &= 0xffff'ffff'ffff'0000llu;
+    b |= c >> 48;
+  }
+
+  if (n >= 2) {
+    a = skip2_word(a);
+    b = skip2_word(b);
+    c = skip2_word(c);
+
+    // reconstitute. this revalidates the low 16 bits of a and b.
+    a &= 0xffff'ffff'ffff'0000llu;
+    a |= b >> 48;
+    b &= 0xffff'ffff'ffff'0000llu;
+    b |= c >> 48;
+    n -= 2; // the skip above consumed two generations; 0 or 1 remain.
+  }
+
+  // step the remaining generation (if any) one at a time.
+  for (; n; --n) {
+    a ^= a << 1 | a << 2;
+    b ^= b << 1 | b << 2;
+    c ^= c << 1 | c << 2;
+  }
+
+  return convert_state(a, b, c);
+}
+
 static void report(const state_t &s, uint64_t i) {
   uint64_t a, b, c;
   pack_state(s, a, b, c);

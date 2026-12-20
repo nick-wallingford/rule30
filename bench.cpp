@@ -47,6 +47,34 @@ static void BM_128StepN(benchmark::State &st) {
 BENCHMARK(BM_128StepN) STEP_SIZES;
 
 // ---------------------------------------------------------------------------
+// skip2 step_n (scalar, two-generation closed form + reconstitute)
+// ---------------------------------------------------------------------------
+static void BM_Skip2StepN(benchmark::State &st) {
+  const uint64_t n = static_cast<uint64_t>(st.range(0));
+  const state_t s = bench_state();
+  state_t result;
+  for (auto _ : st) {
+    result = rule30_skip2_step_n(s, n);
+    benchmark::DoNotOptimize(result);
+  }
+}
+BENCHMARK(BM_Skip2StepN) STEP_SIZES;
+
+// ---------------------------------------------------------------------------
+// skip4 step_n (scalar, two chained two-generation skips, one reconstitute)
+// ---------------------------------------------------------------------------
+static void BM_Skip4StepN(benchmark::State &st) {
+  const uint64_t n = static_cast<uint64_t>(st.range(0));
+  const state_t s = bench_state();
+  state_t result;
+  for (auto _ : st) {
+    result = rule30_skip4_step_n(s, n);
+    benchmark::DoNotOptimize(result);
+  }
+}
+BENCHMARK(BM_Skip4StepN) STEP_SIZES;
+
+// ---------------------------------------------------------------------------
 // AVX2 step_n (256-bit vector, 16-generation blocks + reconstitute shuffle)
 // ---------------------------------------------------------------------------
 static void BM_Avx2StepN(benchmark::State &st) {

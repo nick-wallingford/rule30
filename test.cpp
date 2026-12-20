@@ -108,6 +108,106 @@ TEST(ScalarKernels, StepIsDeterministic) {
 }
 
 // ---------------------------------------------------------------------------
+// skip2 kernel (two-generation closed form)
+// ---------------------------------------------------------------------------
+
+TEST(Skip2Kernels, MatchesRepeatedStep) {
+  // a skip of 2 must equal two single steps, and step_n(2k+1) one more step.
+  state_t s = kInitialState;
+  EXPECT_EQ(rule30_skip2_step_n(s, 0), s);
+  EXPECT_EQ(rule30_skip2_step_n(s, 1), rule30_step(s));
+  EXPECT_EQ(rule30_skip2_step_n(s, 2), rule30_step(rule30_step(s)));
+  EXPECT_EQ(rule30_skip2_step_n(s, 3), rule30_step(rule30_step(rule30_step(s))));
+  EXPECT_EQ(rule30_skip2_step_n(s, 7), rule30_step_n(s, 7));
+  // known values from the single-seed start.
+  EXPECT_EQ(rule30_skip2_step_n(s, 2), (state_t{0, 0, 0, 0, 0x00000019u}));
+  EXPECT_EQ(rule30_skip2_step_n(s, 4), (state_t{0, 0, 0, 0, 0x00000191u}));
+}
+
+TEST(Skip2Kernels, MatchesStepNForRandomStates) {
+  std::mt19937 rng(4242);
+  std::uniform_int_distribution<uint32_t> word(0, 0xffff'ffffu);
+  for (int trial = 0; trial < 8; ++trial) {
+    state_t s;
+    for (auto &w : s)
+      w = word(rng);
+    const __m256i v = eval_to_vector(s);
+    for (unsigned n = 0; n <= 130; ++n) {
+      EXPECT_EQ(rule30_skip2_step_n(s, n), rule30_step_n(s, n)) << "trial " << trial << " n = " << n;
+      EXPECT_EQ(rule30_skip2_step_n(s, n), convert_state(rule30_avx2_step_n(v, n)))
+          << "trial " << trial << " n = " << n;
+      EXPECT_EQ(rule30_skip2_step_n(s, n), convert_state(rule30_avx512_step_n(v, n)))
+          << "trial " << trial << " n = " << n;
+    }
+  }
+}
+
+TEST(Skip2Kernels, SplitsAcrossBlocks) {
+  // skipping in pieces must compose: 2k steps then 2m+1 steps.
+  std::mt19937 rng(99);
+  std::uniform_int_distribution<uint32_t> word(0, 0xffff'ffffu);
+  state_t s;
+  for (auto &w : s)
+    w = word(rng);
+  for (unsigned k : {0u, 1u, 2u, 17u, 50u}) {
+    for (unsigned m : {0u, 1u, 3u, 20u}) {
+      EXPECT_EQ(rule30_skip2_step_n(rule30_skip2_step_n(s, 2 * k), 2 * m + 1),
+                rule30_step_n(s, 2 * k + 2 * m + 1))
+          << "k = " << k << " m = " << m;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// skip4 kernel (two chained two-generation skips, one reconstitute)
+// ---------------------------------------------------------------------------
+
+TEST(Skip4Kernels, MatchesRepeatedStep) {
+  state_t s = kInitialState;
+  EXPECT_EQ(rule30_skip4_step_n(s, 0), s);
+  EXPECT_EQ(rule30_skip4_step_n(s, 1), rule30_step(s));
+  EXPECT_EQ(rule30_skip4_step_n(s, 2), rule30_step(rule30_step(s)));
+  EXPECT_EQ(rule30_skip4_step_n(s, 3), rule30_step(rule30_step(rule30_step(s))));
+  EXPECT_EQ(rule30_skip4_step_n(s, 4), rule30_step_n(s, 4));
+  EXPECT_EQ(rule30_skip4_step_n(s, 5), rule30_step_n(s, 5));
+  EXPECT_EQ(rule30_skip4_step_n(s, 8), rule30_step_n(s, 8));
+  // known values from the single-seed start.
+  EXPECT_EQ(rule30_skip4_step_n(s, 4), (state_t{0, 0, 0, 0, 0x00000191u}));
+  EXPECT_EQ(rule30_skip4_step_n(s, 8), (state_t{0, 0, 0, 0, 0x000191c1u}));
+}
+
+TEST(Skip4Kernels, MatchesStepNAndSkip2ForRandomStates) {
+  std::mt19937 rng(777);
+  std::uniform_int_distribution<uint32_t> word(0, 0xffff'ffffu);
+  for (int trial = 0; trial < 8; ++trial) {
+    state_t s;
+    for (auto &w : s)
+      w = word(rng);
+    const __m256i v = eval_to_vector(s);
+    for (unsigned n = 0; n <= 132; ++n) {
+      EXPECT_EQ(rule30_skip4_step_n(s, n), rule30_step_n(s, n)) << "trial " << trial << " n = " << n;
+      EXPECT_EQ(rule30_skip4_step_n(s, n), rule30_skip2_step_n(s, n)) << "trial " << trial << " n = " << n;
+      EXPECT_EQ(rule30_skip4_step_n(s, n), convert_state(rule30_avx512_step_n(v, n)))
+          << "trial " << trial << " n = " << n;
+    }
+  }
+}
+
+TEST(Skip4Kernels, SplitsAcrossBlocks) {
+  std::mt19937 rng(31337);
+  std::uniform_int_distribution<uint32_t> word(0, 0xffff'ffffu);
+  state_t s;
+  for (auto &w : s)
+    w = word(rng);
+  for (unsigned k : {0u, 1u, 3u, 25u}) {
+    for (unsigned r : {0u, 1u, 2u, 3u, 5u, 9u}) {
+      EXPECT_EQ(rule30_skip4_step_n(rule30_skip4_step_n(s, 4 * k), r), rule30_step_n(s, 4 * k + r))
+          << "k = " << k << " r = " << r;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // conversions
 // ---------------------------------------------------------------------------
 
