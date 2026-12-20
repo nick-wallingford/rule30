@@ -15,22 +15,28 @@
 // state), so the array form is only used at the report/save boundaries.
 //
 // rule30_step / rule30_step_n below are pure 160-bit cellular-automaton
-// kernels over the array form. They are the reference implementation used by
-// the unit tests and by convert_state round-trips; the hot search loop in
-// rule30_scalar() steps a, b, c directly to stay bit-identical to the
-// historical output (the original steps three independent 64-bit words).
+// kernels over the array form. They reproduce the AVX2/AVX512 lane kernels
+// bit-for-bit (same rule, same zero-filled boundaries beyond cell 159), so the
+// unit tests can cross-check the scalar and vector step_n results against each
+// other. The hot search loop in rule30_scalar() still steps a, b, c directly to
+// stay bit-identical to the historical output (the original steps three
+// independent 64-bit words).
 // ---------------------------------------------------------------------------
 
 // one generation of rule 30 over the 160-bit array state.
 // bit i of s[i / 32] is the cell at position i (0 = most significant bit).
+// the rule is new[i] = old[i] ^ (old[i + 1] | old[i + 2]), with cells past 159
+// read as 0, matching the AVX lane kernels' zero-filled high boundary.
 state_t rule30_step(const state_t &s) {
   state_t r{};
   for (unsigned i = 0; i < 160; ++i) {
-    const uint32_t left = s[i / 32] & (1u << (31 - i % 32));
-    const uint32_t mid = s[(i + 1) / 32] & (1u << (31 - (i + 1) % 32));
-    const uint32_t right = s[(i + 2) / 32] & (1u << (31 - (i + 2) % 32));
+    // cell i is bit (31 - i % 32) of s[i / 32] (0 = most significant bit).
+    const unsigned bit = 31 - i % 32;
+    const uint32_t left = (s[i / 32] >> bit) & 1u;
+    const uint32_t mid = (i + 1 < 160) ? (s[(i + 1) / 32] >> (31 - (i + 1) % 32)) & 1u : 0u;
+    const uint32_t right = (i + 2 < 160) ? (s[(i + 2) / 32] >> (31 - (i + 2) % 32)) & 1u : 0u;
     const uint32_t v = left ^ (mid | right);
-    r[i / 32] |= v << (31 - i % 32);
+    r[i / 32] |= v << bit;
   }
   return r;
 }

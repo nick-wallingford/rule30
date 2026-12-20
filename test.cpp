@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -65,10 +66,10 @@ TEST(ScalarKernels, InitialStateSteps) {
   EXPECT_EQ(s, (state_t{0, 0, 0, 0, 0x00000007u}));
 
   s = rule30_step(s);
-  EXPECT_EQ(s, (state_t{0, 0, 0, 0, 0x0000007fu}));
+  EXPECT_EQ(s, (state_t{0, 0, 0, 0, 0x00000019u}));
 
   s = rule30_step(s);
-  EXPECT_EQ(s, (state_t{0, 0, 0, 0, 0x00007fffu}));
+  EXPECT_EQ(s, (state_t{0, 0, 0, 0, 0x0000006fu}));
 }
 
 TEST(ScalarKernels, StepNMatchesRepeatedStep) {
@@ -86,13 +87,14 @@ TEST(ScalarKernels, StepNMatchesRepeatedStep) {
 }
 
 TEST(ScalarKernels, StepIsDeterministic) {
-  state_t s = kInitialState;
-  for (int i = 0; i < 100; ++i)
-    s = rule30_step(s);
-  state_t copy = s;
-  for (int i = 0; i < 100; ++i)
-    copy = rule30_step(copy);
-  EXPECT_EQ(s, copy);
+  // stepping two identical copies the same number of times must agree.
+  state_t a = kInitialState;
+  state_t b = kInitialState;
+  for (int i = 0; i < 100; ++i) {
+    a = rule30_step(a);
+    b = rule30_step(b);
+  }
+  EXPECT_EQ(a, b);
 }
 
 // ---------------------------------------------------------------------------
@@ -250,6 +252,31 @@ TEST(Avx512Kernels, BlockEqualsStepsPlusShuffle) {
   _mm256_storeu_si256(reinterpret_cast<__m256i *>(r1.data()), block);
   _mm256_storeu_si256(reinterpret_cast<__m256i *>(r2.data()), manual);
   EXPECT_EQ(r1, r2);
+}
+
+// ---------------------------------------------------------------------------
+// scalar / avx2 / avx512 step_n cross-validation
+// ---------------------------------------------------------------------------
+
+TEST(StepNCrossValidation, ScalarMatchesAvx2AndAvx512) {
+  // fill a state with random bits (fixed seed so the test is reproducible) and
+  // check that the scalar, AVX2 and AVX512 step_n kernels all produce the same
+  // 160-bit state for every n in [100, 200]. the scalar kernel steps the array
+  // form directly; the vector kernels are converted back with convert_state.
+  std::mt19937 rng(12345);
+  std::uniform_int_distribution<uint32_t> word(0, 0xffff'ffffu);
+  state_t s;
+  for (auto &w : s)
+    w = word(rng);
+
+  const __m256i v = eval_to_vector(s);
+  for (unsigned n = 100; n <= 200; ++n) {
+    const state_t scalar = rule30_step_n(s, n);
+    const state_t avx2 = convert_state(rule30_avx2_step_n(v, n));
+    const state_t avx512 = convert_state(rule30_avx512_step_n(v, n));
+    EXPECT_EQ(scalar, avx2) << "n = " << n;
+    EXPECT_EQ(scalar, avx512) << "n = " << n;
+  }
 }
 
 // ---------------------------------------------------------------------------
