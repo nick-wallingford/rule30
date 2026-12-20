@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -13,6 +14,32 @@
 
 static constexpr const uint64_t DEFAULT_INTERVAL = 0xff'ffff'ffffllu;
 static_assert(!((DEFAULT_INTERVAL + 1) & DEFAULT_INTERVAL));
+
+// smallest accepted -interval value. intervals are of the form 2^k - 1; values
+// below this floor are rejected by the -interval parser. 0xffffff = 2^24 - 1.
+static constexpr const uint64_t MIN_INTERVAL = 0xff'ffffllu;
+static_assert(!((MIN_INTERVAL + 1) & MIN_INTERVAL));
+
+// next report index strictly greater than i: the smallest 2^k - 1 that exceeds
+// i. report points are exactly the indices of this form.
+constexpr uint64_t next_report_index(uint64_t i) {
+  // smallest power of two strictly greater than i, then the all-ones below it
+  uint64_t p = 1;
+  while (p <= i)
+    p <<= 1;
+  uint64_t r = p - 1;
+  if (r == i)
+    r = (p << 1) - 1; // i was already all-ones, take the next one
+  return r;
+}
+
+// next save index strictly greater than i for a checkpoint stride that is a
+// power of two. save points are the indices i with (i + 1) a multiple of
+// stride (= interval + 1).
+constexpr uint64_t next_save_index(uint64_t i, uint64_t stride) {
+  const unsigned m = std::countr_zero(stride);
+  return ((((i + 1) >> m) + 1) << m) - 1;
+}
 
 // canonical 160-bit state: five 32-bit words, [0] the most significant.
 using state_t = std::array<uint32_t, 5>;
@@ -31,15 +58,15 @@ uint32_t string_to_hex(std::string_view);
 // in rule30_scalar() steps three uint64_t words directly to stay bit-identical
 // to the historical output.
 state_t rule30_step(const state_t &);
-state_t rule30_step_n(const state_t &, unsigned n);
+state_t rule30_step_n(const state_t &, uint64_t n);
 
 // AVX2 kernels (single generation per call; no reporting, no saving)
 __m256i rule30_avx2_step(__m256i);
-__m256i rule30_avx2_step_n(__m256i, unsigned n);
+__m256i rule30_avx2_step_n(__m256i, uint64_t n);
 
 // AVX512 kernels (single generation per call; no reporting, no saving)
 __m256i rule30_avx512_step(__m256i);
-__m256i rule30_avx512_step_n(__m256i, unsigned n);
+__m256i rule30_avx512_step_n(__m256i, uint64_t n);
 
 void rule30_128();
 

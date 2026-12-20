@@ -22,7 +22,8 @@ static void usage() {
                "  -state <filename>               saves state in order for independent certification\n"
                "  -certify <filename>             checks valid certificate\n"
                "  -begin <n> <40 char hex string> skip ahead to the given state\n"
-               "  -interval <n>                   checkpoint interval; must be of the form 2^k - 1");
+               "  -interval <n>                   checkpoint interval; must be of the form 2^k - 1"
+               " and at least 0xffffff");
   std::cout.flush();
   std::terminate();
 }
@@ -87,8 +88,8 @@ int main(int c, const char **argv) {
     } else if (!strcmp(argv[i], "-interval") && ++i < c) {
       errno = 0;
       const unsigned long long v = std::strtoull(argv[i], nullptr, 0);
-      if (errno != 0 || v == 0 || ((v + 1) & v) != 0) {
-        std::println("invalid interval. must be of the form 2^k - 1.");
+      if (errno != 0 || v == 0 || v < MIN_INTERVAL || ((v + 1) & v) != 0) {
+        std::println("invalid interval. must be of the form 2^k - 1 and at least {}.", MIN_INTERVAL);
         return 8;
       }
       interval = v;

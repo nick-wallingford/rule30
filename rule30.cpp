@@ -42,7 +42,7 @@ state_t rule30_step(const state_t &s) {
 }
 
 // advance the array state by n generations.
-state_t rule30_step_n(const state_t &s, unsigned n) {
+state_t rule30_step_n(const state_t &s, uint64_t n) {
   state_t r = s;
   while (n--)
     r = rule30_step(r);
@@ -156,47 +156,56 @@ void rule30_scalar(save_state ss_func, uint64_t interval) {
   c ^= c << 1 | c << 2;
   report(a, b, c, 7);
 
+  const uint64_t stride = interval + 1;
   for (uint64_t i = 7;;) {
-    // update.
-    // this invalidates lower 16 bits of a and b.
-    a ^= a << 1 | a << 2;
-    b ^= b << 1 | b << 2;
-    c ^= c << 1 | c << 2;
-    a ^= a << 1 | a << 2;
-    b ^= b << 1 | b << 2;
-    c ^= c << 1 | c << 2;
-    a ^= a << 1 | a << 2;
-    b ^= b << 1 | b << 2;
-    c ^= c << 1 | c << 2;
-    a ^= a << 1 | a << 2;
-    b ^= b << 1 | b << 2;
-    c ^= c << 1 | c << 2;
-    a ^= a << 1 | a << 2;
-    b ^= b << 1 | b << 2;
-    c ^= c << 1 | c << 2;
-    a ^= a << 1 | a << 2;
-    b ^= b << 1 | b << 2;
-    c ^= c << 1 | c << 2;
-    a ^= a << 1 | a << 2;
-    b ^= b << 1 | b << 2;
-    c ^= c << 1 | c << 2;
-    a ^= a << 1 | a << 2;
-    b ^= b << 1 | b << 2;
-    c ^= c << 1 | c << 2;
+    // step exactly to the next report or save index. report points are 2^k - 1
+    // and save points are where (i + 1) is a multiple of the checkpoint stride;
+    // both are congruent to 7 mod 8, as is the entry index, so the distance to
+    // the next event is always a whole number of 8-generation blocks.
+    const uint64_t rep = next_report_index(i);
+    const uint64_t sav = ss_func ? next_save_index(i, stride) : UINT64_MAX;
+    const uint64_t target = rep < sav ? rep : sav;
 
-    // reconstitute.
-    // this revalidates the lower 16 bits of a and b.
-    a &= 0xffff'ffff'ffff'0000llu;
-    a |= b >> 48;
-    b &= 0xffff'ffff'ffff'0000llu;
-    b |= c >> 48;
+    for (uint64_t remaining = target - i; remaining; remaining -= 8) {
+      // update.
+      // this invalidates lower 16 bits of a and b.
+      a ^= a << 1 | a << 2;
+      b ^= b << 1 | b << 2;
+      c ^= c << 1 | c << 2;
+      a ^= a << 1 | a << 2;
+      b ^= b << 1 | b << 2;
+      c ^= c << 1 | c << 2;
+      a ^= a << 1 | a << 2;
+      b ^= b << 1 | b << 2;
+      c ^= c << 1 | c << 2;
+      a ^= a << 1 | a << 2;
+      b ^= b << 1 | b << 2;
+      c ^= c << 1 | c << 2;
+      a ^= a << 1 | a << 2;
+      b ^= b << 1 | b << 2;
+      c ^= c << 1 | c << 2;
+      a ^= a << 1 | a << 2;
+      b ^= b << 1 | b << 2;
+      c ^= c << 1 | c << 2;
+      a ^= a << 1 | a << 2;
+      b ^= b << 1 | b << 2;
+      c ^= c << 1 | c << 2;
+      a ^= a << 1 | a << 2;
+      b ^= b << 1 | b << 2;
+      c ^= c << 1 | c << 2;
 
-    i += 8;
+      // reconstitute.
+      // this revalidates the lower 16 bits of a and b.
+      a &= 0xffff'ffff'ffff'0000llu;
+      a |= b >> 48;
+      b &= 0xffff'ffff'ffff'0000llu;
+      b |= c >> 48;
+    }
+    i = target;
 
-    const uint64_t next = i + 1;
-    if (!(next & interval) && ss_func)
+    if (i == sav)
       ss_func(i, convert_state(a, b, c));
-    if (!(i & next))
+    if (i == rep)
       report(a, b, c, i);
   }
 }

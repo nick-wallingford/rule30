@@ -55,7 +55,7 @@ __m256i rule30_avx2_step(__m256i x) {
 // the remainder of n modulo 16 is handled with a fallthrough switch, then the
 // remaining whole 16-generation blocks run unrolled with the reconstitute
 // shuffle at the end of each block.
-__m256i rule30_avx2_step_n(__m256i x, unsigned n) {
+__m256i rule30_avx2_step_n(__m256i x, uint64_t n) {
   const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
 
   switch (n & 15) {
@@ -129,16 +129,22 @@ __m256i rule30_avx2_step_n(__m256i x, unsigned n) {
 }
 
 static void __attribute__((noinline)) rule30_avx2(save_state ss_func, uint64_t i, __m256i x, uint64_t interval) {
+  const uint64_t stride = interval + 1;
   for (;;) {
-    // update elements.
-    // these 16 lines updates the upper 32 bit of all 4 elements
-    // and the lower 32 bits of the final element.
-    x = rule30_avx2_step_n(x, 16);
-    i += 16;
-    const uint64_t next = i + 1;
-    if (!(next & interval) && ss_func) [[unlikely]]
+    // the next index that needs a report or a saved state, and how far away it
+    // is. report points are 2^k - 1; save points are where (i + 1) is a multiple
+    // of the checkpoint stride. step exactly that many generations, then perform
+    // whichever event(s) land here.
+    const uint64_t rep = next_report_index(i);
+    const uint64_t sav = ss_func ? next_save_index(i, stride) : UINT64_MAX;
+    const uint64_t target = rep < sav ? rep : sav;
+
+    x = rule30_avx2_step_n(x, target - i);
+    i = target;
+
+    if (i == sav) [[unlikely]]
       ss_func(i, convert_state(x));
-    if (!(i & next)) [[unlikely]]
+    if (i == rep) [[unlikely]]
       report(x, i);
   }
 }

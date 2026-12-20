@@ -11,7 +11,7 @@ __m256i rule30_avx512_step(__m256i x) {
 }
 
 // advance the AVX512 state by n generations (n need not be a multiple of 16).
-__m256i rule30_avx512_step_n(__m256i x, unsigned n) {
+__m256i rule30_avx512_step_n(__m256i x, uint64_t n) {
   const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
 
   switch (n & 15) {
@@ -85,13 +85,20 @@ __m256i rule30_avx512_step_n(__m256i x, unsigned n) {
 }
 
 static void __attribute__((noinline)) rule30_avx512(save_state ss_func, uint64_t i, __m256i x, uint64_t interval) {
+  const uint64_t stride = interval + 1;
   for (;;) {
-    x = rule30_avx512_step_n(x, 16);
-    i += 16;
+    // step exactly to the next report or save index (see rule30_avx2 for the
+    // event arithmetic), then perform whichever event(s) land here.
+    const uint64_t rep = next_report_index(i);
+    const uint64_t sav = ss_func ? next_save_index(i, stride) : UINT64_MAX;
+    const uint64_t target = rep < sav ? rep : sav;
 
-    if (!((i + 1) & interval) && ss_func) [[unlikely]]
+    x = rule30_avx512_step_n(x, target - i);
+    i = target;
+
+    if (i == sav) [[unlikely]]
       ss_func(i, convert_state(x));
-    if (!(i & (i + 1))) [[unlikely]]
+    if (i == rep) [[unlikely]]
       report(x, i);
   }
 }

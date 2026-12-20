@@ -418,8 +418,8 @@ TEST(Certifier, RejectsInconsistentGap) {
 namespace {
 
 // the predicate main.cpp uses to accept an -interval value: it must be of the
-// form 2^k - 1, i.e. (v + 1) & v == 0, and nonzero.
-bool valid_interval(uint64_t v) { return v != 0 && ((v + 1) & v) == 0; }
+// form 2^k - 1, i.e. (v + 1) & v == 0, nonzero, and at least MIN_INTERVAL.
+bool valid_interval(uint64_t v) { return v >= MIN_INTERVAL && ((v + 1) & v) == 0; }
 
 // helper for the -begin index check exercised by rule30_avx2/avx512: the begin
 // index must satisfy (i & interval) == interval.
@@ -430,12 +430,10 @@ bool valid_begin_index(uint64_t i, uint64_t interval) { return (i & interval) ==
 TEST(IntervalValidation, RejectsZero) { EXPECT_FALSE(valid_interval(0)); }
 
 TEST(IntervalValidation, AcceptsValidForms) {
-  EXPECT_TRUE(valid_interval(0x1));     // 2^1 - 1
-  EXPECT_TRUE(valid_interval(0x3));     // 2^2 - 1
-  EXPECT_TRUE(valid_interval(0x7));     // 2^3 - 1
-  EXPECT_TRUE(valid_interval(0xf));     // 2^4 - 1
-  EXPECT_TRUE(valid_interval(0xff));    // 2^8 - 1
-  EXPECT_TRUE(valid_interval(0xffff));  // 2^16 - 1
+  EXPECT_TRUE(valid_interval(MIN_INTERVAL));          // 2^24 - 1, the smallest allowed
+  EXPECT_TRUE(valid_interval(0xff'fffffu));           // 2^28 - 1
+  EXPECT_TRUE(valid_interval(0xfff'fffffu));          // 2^32 - 1
+  EXPECT_TRUE(valid_interval(0xffff'ffffu));          // 2^32 - 1
   EXPECT_TRUE(valid_interval(DEFAULT_INTERVAL));
 }
 
@@ -446,6 +444,16 @@ TEST(IntervalValidation, RejectsInvalidForms) {
   EXPECT_FALSE(valid_interval(0x71)); // not 2^k - 1
   EXPECT_FALSE(valid_interval(0x100));
   EXPECT_FALSE(valid_interval(100));
+}
+
+TEST(IntervalValidation, RejectsTooSmall) {
+  // well-formed 2^k - 1 values below MIN_INTERVAL are rejected.
+  EXPECT_FALSE(valid_interval(0x1));      // 2^1 - 1
+  EXPECT_FALSE(valid_interval(0xf));      // 2^4 - 1
+  EXPECT_FALSE(valid_interval(0xff));     // 2^8 - 1
+  EXPECT_FALSE(valid_interval(0xffff));   // 2^16 - 1
+  EXPECT_FALSE(valid_interval(0xff'fffeu)); // 2^24 - 3, not 2^k - 1 anyway
+  EXPECT_TRUE(valid_interval(MIN_INTERVAL));
 }
 
 TEST(IntervalValidation, BeginIndexMustMatchInterval) {
