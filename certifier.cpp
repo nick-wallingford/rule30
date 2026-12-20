@@ -4,8 +4,8 @@
 #include <map>
 #include <print>
 
-certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path &p, uint64_t interval)
-    : f{f}, count_per{n}, interval{interval} {
+certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path &p)
+    : f{f}, count_per{n}, interval{DEFAULT_INTERVAL} {
   if (n != 4 && n != 8) {
     std::println("count must be 4 or 8");
     std::cout.flush();
@@ -42,14 +42,38 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
   static constexpr std::string_view pre_initial_state{"ffffffffffffffffffffffffffffffffffffffff"};
   states.reserve(prestates.size());
 
+  // The checkpoint interval is calculated from the file: consecutive indices
+  // differ by exactly interval + 1, so the first real gap determines it. Every
+  // later gap must agree; an inconsistent file is rejected. `detected` starts at
+  // a sentinel meaning "not yet detected" and is fixed by the first gap.
+  constexpr uint64_t not_detected = std::numeric_limits<uint64_t>::max();
+  uint64_t detected = not_detected;
+  bool have_first = false;
+
   for (const auto &[x, s] : prestates) {
     states.emplace_back(x, states.empty() ? pre_initial_state : std::get<2>(states.back()), s);
-    uint64_t gap = x - prev;
-    if (gap != interval + 1) {
-      std::println("incorrect gap between {} and {}. Gap is {}, must be {}.", prev, x, gap, interval + 1);
-      std::cout.flush();
-      std::terminate();
+
+    if (!have_first) {
+      // First line: nothing to compare against yet.
+      have_first = true;
+    } else {
+      uint64_t gap = x - prev;
+      // The gap between two consecutive checkpoints must be a power of two
+      // (interval + 1); the first such gap fixes the interval.
+      if (gap == 0 || ((gap - 1) & gap) != 0) {
+        std::println("cannot detect interval: gap {} between {} and {} is not a power of two.", gap, prev, x);
+        std::cout.flush();
+        std::terminate();
+      }
+      if (detected == not_detected)
+        detected = gap - 1;
+      else if (gap != detected + 1) {
+        std::println("inconsistent interval: gap between {} and {} is {}, expected {}.", prev, x, gap, detected + 1);
+        std::cout.flush();
+        std::terminate();
+      }
     }
+
     if (!(x & (x + 1))) {
       uint64_t value = 0;
       for (size_t i = 40; i--;)
@@ -72,6 +96,16 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
     }
     prev = x;
   }
+
+  // The interval is fixed by the first real gap; reaching here with nothing
+  // detected means the file had no gap to infer from (a single entry), so the
+  // interval cannot be determined.
+  if (detected == not_detected) {
+    std::println("cannot detect interval: file needs at least two entries.");
+    std::cout.flush();
+    std::terminate();
+  }
+  interval = detected;
 
   threads.reserve(std::thread::hardware_concurrency());
 

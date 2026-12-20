@@ -130,12 +130,12 @@ int main(int c, const char **argv) {
   } else if (m == mode::certify) {
     switch (inst) {
     case cpu::avx512: {
-      certifier cert{certify_avx512, 8, cert_path, interval};
+      certifier cert{certify_avx512, 8, cert_path};
       cert.wait();
       break;
     }
     case cpu::avx2: {
-      certifier cert{certify_avx2, 4, cert_path, interval};
+      certifier cert{certify_avx2, 4, cert_path};
       cert.wait();
       break;
     }

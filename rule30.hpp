@@ -64,7 +64,7 @@ typedef void (*certify_function)(const attested_state *, uint64_t);
 class certifier {
   certify_function f;
   const uint8_t count_per;
-  const uint64_t interval;
+  uint64_t interval;
   std::map<uint64_t, std::string> prestates;
   std::vector<attested_state> states;
   std::vector<std::thread> threads;
@@ -73,7 +73,11 @@ class certifier {
   std::mutex m;
 
 public:
-  certifier(certify_function, uint8_t, const std::filesystem::path &, uint64_t interval = DEFAULT_INTERVAL);
+  // The checkpoint interval is calculated automatically from the certificate
+  // file: consecutive indices differ by exactly interval + 1, so the first gap
+  // between two consecutive indices determines it. An inconsistent file (gaps
+  // that disagree, or a gap that is not a power of two) is rejected.
+  certifier(certify_function, uint8_t, const std::filesystem::path &);
   certifier(const certifier &) = delete;
   certifier(certifier &&) = delete;
   certifier &operator=(const certifier &) = delete;

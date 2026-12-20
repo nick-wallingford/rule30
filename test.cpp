@@ -287,20 +287,20 @@ std::string write_cert_file(const std::vector<std::string> &lines) {
 
 } // namespace
 
-// The certifier constructor validates format and gaps, then spawns worker
-// threads that run the (potentially very slow) verification. To keep these
-// tests fast we use a tiny interval so verification terminates quickly, and
-// we always wait() for the threads.
+// The certifier constructor validates format and gaps, calculates the
+// checkpoint interval from the file, then spawns worker threads that run the
+// (potentially very slow) verification. To keep these tests fast we use a tiny
+// interval (consecutive checkpoints differ by a small power of two) so
+// verification terminates quickly, and we always wait() for the threads.
 
 TEST(Certifier, AcceptsValidCertFile) {
-  // interval = 0xf: consecutive checkpoints differ by 16. Two valid lines.
-  const uint64_t small = 0xf;
+  // consecutive checkpoints differ by 16, so the interval is detected as 0xf.
   const std::string path = write_cert_file({
       "15 ffffffffffffffffffffffffffffffffffffffff",
       "31 ffffffffffffffffffffffffffffffffffffffff",
   });
   {
-    certifier c{certify_avx2, 4, path, small};
+    certifier c{certify_avx2, 4, path};
     c.wait();
   }
   std::remove(path.c_str());
@@ -308,17 +308,11 @@ TEST(Certifier, AcceptsValidCertFile) {
 
 namespace {
 
-// helpers that construct a certifier; used inside EXPECT_DEATH so that the
-// braced-init commas do not confuse the macro's argument parsing. The
-// helpers that construct a certifier; used inside EXPECT_DEATH so that the
+// helper that constructs a certifier; used inside EXPECT_DEATH so that the
 // braced-init commas do not confuse the macro's argument parsing. The
 // certifier reports errors with std::println and flushes std::cout before
 // calling std::terminate(); gtest matches the child's stderr, which carries the
 // abort message.
-void construct_cert(certify_function f, uint8_t n, const std::string &path, uint64_t interval) {
-  certifier c{f, n, path, interval};
-  c.wait();
-}
 void construct_cert(certify_function f, uint8_t n, const std::string &path) {
   certifier c{f, n, path};
   c.wait();
@@ -327,7 +321,8 @@ void construct_cert(certify_function f, uint8_t n, const std::string &path) {
 } // namespace
 
 TEST(Certifier, RejectsBadGap) {
-  // two lines whose indices differ by something other than interval + 1.
+  // two consecutive indices whose difference (15) is not a power of two, so no
+  // interval can be detected.
   const std::string path = write_cert_file({
       "15 ffffffffffffffffffffffffffffffffffffffff",
       "30 ffffffffffffffffffffffffffffffffffffffff",
@@ -335,7 +330,7 @@ TEST(Certifier, RejectsBadGap) {
   // The certifier reports the problem on stdout and then calls
   // std::terminate(); gtest matches the child's stderr, which carries the
   // abort message. We additionally confirm the process really dies.
-  EXPECT_DEATH(construct_cert(certify_avx2, 4, path, 0xf), "terminate called");
+  EXPECT_DEATH(construct_cert(certify_avx2, 4, path), "terminate called");
   std::remove(path.c_str());
 }
 
@@ -353,22 +348,26 @@ TEST(Certifier, RejectsMalformedLine) {
 
 TEST(Certifier, RejectsBadCount) {
   const std::string path = write_cert_file({"15 ffffffffffffffffffffffffffffffffffffffff"});
-  EXPECT_DEATH(construct_cert(certify_avx2, 5, path, 0xf), "terminate called");
+  EXPECT_DEATH(construct_cert(certify_avx2, 5, path), "terminate called");
   std::remove(path.c_str());
 }
 
-TEST(Certifier, CustomIntervalGapCheck) {
-  // With interval = 0xf (15), valid consecutive checkpoints differ by 16.
-  const uint64_t small = 0xf;
-  const std::string good = write_cert_file({
+TEST(Certifier, RejectsSingleEntry) {
+  // a single line gives no gap to infer the interval from.
+  const std::string path = write_cert_file({"15 ffffffffffffffffffffffffffffffffffffffff"});
+  EXPECT_DEATH(construct_cert(certify_avx2, 4, path), "terminate called");
+  std::remove(path.c_str());
+}
+
+TEST(Certifier, RejectsInconsistentGap) {
+  // the first gap (16) fixes the interval, but the second gap (32) disagrees.
+  const std::string path = write_cert_file({
       "15 ffffffffffffffffffffffffffffffffffffffff",
       "31 ffffffffffffffffffffffffffffffffffffffff",
+      "63 ffffffffffffffffffffffffffffffffffffffff",
   });
-  {
-    certifier c{certify_avx2, 4, good, small};
-    c.wait();
-  }
-  std::remove(good.c_str());
+  EXPECT_DEATH(construct_cert(certify_avx2, 4, path), "terminate called");
+  std::remove(path.c_str());
 }
 
 // ---------------------------------------------------------------------------
