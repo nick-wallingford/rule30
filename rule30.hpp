@@ -83,6 +83,12 @@ __m256i rule30_avx512_step_n(__m256i, uint64_t n);
 
 __m256i rule30_avx512_skip2_step_n(__m256i, uint64_t n);
 
+// AVX512 four-generation skip: computes x1..x8 as bitshifts of x, then the
+// four-generation advance directly with ternary-logic / xor instructions
+// (see skip4 in rule30_avx512.cpp); no chaining of skip2 calls. same
+// semantics as rule30_avx512_step_n.
+__m256i rule30_avx512_skip4_step_n(__m256i, uint64_t n);
+
 void rule30_128();
 
 // 128-bit kernel: steps the least significant 128 bits of the state (s[1..4])
