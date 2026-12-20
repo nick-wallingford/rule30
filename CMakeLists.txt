@@ -14,7 +14,7 @@ set_source_files_properties(rule30_avx512.cpp PROPERTIES COMPILE_OPTIONS -march=
 set_source_files_properties(rule30_avx2.cpp PROPERTIES COMPILE_OPTIONS -march=x86-64-v3)
 set_source_files_properties(main.cpp rule30.cpp certifier.cpp PROPERTIES COMPILE_OPTIONS -march=x86-64-v2)
 add_executable(rule30 main.cpp rule30.cpp rule30_avx2.cpp rule30_avx512.cpp certifier.cpp)
-target_compile_options(rule30 PRIVATE -Wall -Wextra -march=x86-64-v2)
+target_compile_options(rule30 PRIVATE -Wall -Wextra -Werror -march=x86-64-v2)
 
 option(ENABLE_UBSAN "Enable the undefined behavior sanitizer (-fsanitize=undefined)" OFF)
 
@@ -35,10 +35,7 @@ if(BUILD_TESTS)
   FetchContent_MakeAvailable(googletest)
 
   add_executable(test test.cpp rule30_avx512.cpp rule30_avx2.cpp rule30.cpp certifier.cpp)
-  target_compile_options(test PRIVATE -march=x86-64-v3)
+  target_compile_options(test PRIVATE -Wall -Wextra -Werror -march=x86-64-v3 -fsanitize=undefined)
+  target_link_options(test PRIVATE -fsanitize=undefined)
   target_link_libraries(test PRIVATE GTest::gtest_main)
-  if(ENABLE_UBSAN)
-    target_compile_options(test PRIVATE -fsanitize=undefined)
-    target_link_options(test PRIVATE -fsanitize=undefined)
-  endif()
 endif()
