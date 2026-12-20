@@ -81,6 +81,8 @@ __m256i rule30_avx2_step_n(__m256i, uint64_t n);
 __m256i rule30_avx512_step(__m256i);
 __m256i rule30_avx512_step_n(__m256i, uint64_t n);
 
+__m256i rule30_avx512_skip2_step_n(__m256i, uint64_t n);
+
 void rule30_128();
 
 // 128-bit kernel: steps the least significant 128 bits of the state (s[1..4])

@@ -103,6 +103,87 @@ static void __attribute__((noinline)) rule30_avx512(save_state ss_func, uint64_t
   }
 }
 
+static inline __m256i skip2(__m256i x) {
+  __m256i x1 = _mm256_add_epi64(x, x);
+  const __m256i x2 = _mm256_slli_epi64(x, 2);
+  const __m256i x3 = _mm256_slli_epi64(x, 3);
+  const __m256i x4 = _mm256_slli_epi64(x, 4);
+
+  static constexpr int a = ~_MM_TERNLOG_A & (_MM_TERNLOG_B | _MM_TERNLOG_C);
+
+  x1 = _mm256_xor_si256(x1, x2);
+  x1 = _mm256_ternarylogic_epi64(x1, x3, x4, a);
+  return _mm256_xor_si256(x, x1);
+}
+
+__m256i rule30_avx512_skip2_step_n(__m256i x, uint64_t n) {
+  const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
+
+  switch (n & 15) {
+  case 15:
+    x = skip2(x);
+    [[fallthrough]];
+  case 13:
+    x = skip2(x);
+    [[fallthrough]];
+  case 11:
+    x = skip2(x);
+    [[fallthrough]];
+  case 9:
+    x = skip2(x);
+    [[fallthrough]];
+  case 7:
+    x = skip2(x);
+    [[fallthrough]];
+  case 5:
+    x = skip2(x);
+    [[fallthrough]];
+  case 3:
+    x = skip2(x);
+    [[fallthrough]];
+  case 1:
+    x = rule30_avx512_step(x);
+    x = _mm256_permutevar8x32_epi32(x, shuffle);
+    break;
+  case 14:
+    x = skip2(x);
+    [[fallthrough]];
+  case 12:
+    x = skip2(x);
+    [[fallthrough]];
+  case 10:
+    x = skip2(x);
+    [[fallthrough]];
+  case 8:
+    x = skip2(x);
+    [[fallthrough]];
+  case 6:
+    x = skip2(x);
+    [[fallthrough]];
+  case 4:
+    x = skip2(x);
+    [[fallthrough]];
+  case 2:
+    x = skip2(x);
+    x = _mm256_permutevar8x32_epi32(x, shuffle);
+  }
+
+  n >>= 4;
+  while (n--) {
+    x = skip2(x);
+    x = skip2(x);
+    x = skip2(x);
+    x = skip2(x);
+    x = skip2(x);
+    x = skip2(x);
+    x = skip2(x);
+    x = skip2(x);
+    x = _mm256_permutevar8x32_epi32(x, shuffle);
+  }
+
+  return x;
+}
+
 void rule30_avx512(save_state ss_func, uint64_t interval) {
   std::println("Performing AVX512 version");
   __m256i x = _mm256_setr_epi64x(0, 0, 0, 1);
