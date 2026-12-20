@@ -89,6 +89,20 @@ static void BM_Avx2StepN(benchmark::State &st) {
 BENCHMARK(BM_Avx2StepN) STEP_SIZES;
 
 // ---------------------------------------------------------------------------
+// SSE step_n (pair of __m128i, 16-generation blocks + reconstitute shuffle)
+// ---------------------------------------------------------------------------
+static void BM_SseStepN(benchmark::State &st) {
+  const uint64_t n = static_cast<uint64_t>(st.range(0));
+  const sse_state v = eval_to_sse(bench_state());
+  sse_state result;
+  for (auto _ : st) {
+    result = rule30_sse_step_n(v, n);
+    benchmark::DoNotOptimize(result);
+  }
+}
+BENCHMARK(BM_SseStepN) STEP_SIZES;
+
+// ---------------------------------------------------------------------------
 // AVX512 step_n (256-bit vector, 16-generation blocks + reconstitute shuffle)
 // ---------------------------------------------------------------------------
 static void BM_Avx512StepN(benchmark::State &st) {

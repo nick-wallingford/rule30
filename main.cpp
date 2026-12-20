@@ -8,7 +8,7 @@
 #include <iostream>
 #include <print>
 
-enum class cpu { avx512, avx2, scalar, i128 };
+enum class cpu { avx512, avx2, sse, scalar, i128 };
 enum class mode { search, certify };
 
 std::filesystem::path cert_path;
@@ -17,6 +17,7 @@ static void usage() {
   std::println("usage:\n"
                "  -avx512\n"
                "  -avx2\n"
+               "  -sse\n"
                "  -scalar\n"
                "  -128\n"
                "  -state <filename>               saves state in order for independent certification\n"
@@ -55,12 +56,16 @@ int main(int c, const char **argv) {
     inst = cpu::avx512;
   else if (__builtin_cpu_supports("x86-64-v3"))
     inst = cpu::avx2;
+  else if (__builtin_cpu_supports("x86-64-v2"))
+    inst = cpu::sse;
 
   for (int i = 1; i < c; i++)
     if (!strcmp(argv[i], "-avx2"))
       inst = cpu::avx2;
     else if (!strcmp(argv[i], "-avx512"))
       inst = cpu::avx512;
+    else if (!strcmp(argv[i], "-sse"))
+      inst = cpu::sse;
     else if (!strcmp(argv[i], "-scalar"))
       inst = cpu::scalar;
     else if (!strcmp(argv[i], "-128"))
@@ -140,6 +145,9 @@ int main(int c, const char **argv) {
       case cpu::avx2:
         rule30_avx2(f, begin, begin_state, interval);
         break;
+      case cpu::sse:
+        rule30_sse(f, begin, begin_state, interval);
+        break;
       case cpu::scalar:
       case cpu::i128:
         std::println("i128 and scalar mode cannot specify begin state");
@@ -152,6 +160,9 @@ int main(int c, const char **argv) {
         break;
       case cpu::avx2:
         rule30_avx2(f, interval);
+        break;
+      case cpu::sse:
+        rule30_sse(f, interval);
         break;
       case cpu::scalar:
         rule30_scalar(f, interval);
@@ -172,6 +183,11 @@ int main(int c, const char **argv) {
     }
     case cpu::avx2: {
       certifier cert{certify_avx2, 4, cert_path};
+      cert.wait();
+      break;
+    }
+    case cpu::sse: {
+      certifier cert{certify_sse, 4, cert_path};
       cert.wait();
       break;
     }

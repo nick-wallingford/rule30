@@ -333,6 +333,144 @@ TEST(Avx2Kernels, BlockIsStepsPlusReconstitute) {
 }
 
 // ---------------------------------------------------------------------------
+// SSE kernels (pair of __m128i)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// hex form of a state, for certify_* attested_state inputs.
+std::string state_hex(const state_t &s) {
+  return std::format("{:08x}{:08x}{:08x}{:08x}{:08x}", s[0], s[1], s[2], s[3], s[4]);
+}
+
+} // namespace
+
+TEST(SseKernels, EvalToSseRoundTrip) {
+  // eval_to_sse(state_t) and convert_state(sse_state) are inverses.
+  const state_t s{0x0f'ed'cb'a9u, 0x87'65'43'21u, 0xdead'beefu, 0xcafe'babeu, 0x1234'5678u};
+  EXPECT_EQ(convert_state(eval_to_sse(s)), s);
+  const char *hex = "0000000000000000000000000000000000000001";
+  EXPECT_EQ(convert_state(eval_to_sse(hex)), (state_t{0, 0, 0, 0, 1}));
+  const char *all = "ffffffffffffffffffffffffffffffffffffffff";
+  EXPECT_EQ(convert_state(eval_to_sse(all)),
+            (state_t{0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu}));
+}
+
+TEST(SseKernels, StepMatchesKnownValues) {
+  const sse_state x = eval_to_sse(kInitialState);
+  EXPECT_EQ(convert_state(rule30_sse_step(x))[4], 0x7u);
+
+  const sse_state x15 = rule30_sse_step_n(x, 15);
+  EXPECT_EQ(convert_state(x15)[4], static_cast<uint32_t>(0x6f34be7fu));
+
+  // step_n(0) is the identity.
+  EXPECT_EQ(convert_state(rule30_sse_step_n(x, 0)), kInitialState);
+}
+
+TEST(SseKernels, ConvergesToAvx512AndScalar) {
+  // random states, every n in [0, 200]: the SSE kernel must agree with the
+  // AVX512, AVX2 and scalar kernels (covers all residues mod 16 and
+  // several 16-generation blocks).
+  std::mt19937 rng(12345);
+  std::uniform_int_distribution<uint32_t> word(0, 0xffff'ffffu);
+  for (int trial = 0; trial < 8; ++trial) {
+    state_t s;
+    for (auto &w : s)
+      w = word(rng);
+    const sse_state x = eval_to_sse(s);
+    const __m256i v = eval_to_vector(s);
+    for (unsigned n = 0; n <= 200; ++n) {
+      const state_t got = convert_state(rule30_sse_step_n(x, n));
+      EXPECT_EQ(got, convert_state(rule30_avx512_step_n(v, n))) << "trial " << trial << " n = " << n;
+      EXPECT_EQ(got, convert_state(rule30_avx2_step_n(v, n))) << "trial " << trial << " n = " << n;
+      EXPECT_EQ(got, rule30_step_n(s, n)) << "trial " << trial << " n = " << n;
+    }
+  }
+}
+
+TEST(SseKernels, MatchesRepeatedStep) {
+  // n <= 16: n single steps (valid bits only, via convert_state); the
+  // duplicate lanes are not reconstituted until the 16-block shuffle.
+  std::mt19937 rng(7);
+  std::uniform_int_distribution<uint32_t> word(0, 0xffff'ffffu);
+  state_t s;
+  for (auto &w : s)
+    w = word(rng);
+  const sse_state x = eval_to_sse(s);
+  for (unsigned n = 0; n <= 16; ++n) {
+    sse_state manual = x;
+    for (unsigned k = 0; k < n; ++k)
+      manual = rule30_sse_step(manual);
+    EXPECT_EQ(convert_state(rule30_sse_step_n(x, n)), convert_state(manual)) << "n = " << n;
+  }
+  // n > 16: a single rule30_avx512_step_n call as the lane-wise reference
+  // (chunked calls leave duplicate lanes stale).
+  for (unsigned n = 17; n <= 40; ++n)
+    EXPECT_EQ(convert_state(rule30_sse_step_n(x, n)), convert_state(rule30_avx512_step_n(eval_to_vector(s), n)))
+        << "n = " << n;
+}
+
+TEST(SseKernels, SplitsAcrossBlocks) {
+  std::mt19937 rng(99);
+  std::uniform_int_distribution<uint32_t> word(0, 0xffff'ffffu);
+  state_t s;
+  for (auto &w : s)
+    w = word(rng);
+  const sse_state x = eval_to_sse(s);
+  for (unsigned a : {0u, 1u, 2u, 15u, 16u, 17u, 33u, 47u}) {
+    for (unsigned b : {0u, 1u, 2u, 14u, 16u, 31u}) {
+      EXPECT_EQ(convert_state(rule30_sse_step_n(rule30_sse_step_n(x, a), b)),
+                convert_state(rule30_avx512_step_n(eval_to_vector(s), a + b)))
+          << "a = " << a << " b = " << b;
+    }
+  }
+}
+
+TEST(SseKernels, ConvergesForEdgeStates) {
+  const state_t states[] = {
+      state_t{0, 0, 0, 0, 0},
+      state_t{0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu},
+      state_t{0x5555'5555u, 0xaaaa'aaaau, 0x5555'5555u, 0xaaaa'aaaau, 0x5555'5555u},
+      state_t{0xffff'ffffu, 0, 0, 0, 0},
+      state_t{0, 0xffff'ffffu, 0, 0, 0},
+      state_t{0, 0, 0xffff'ffffu, 0, 0},
+      state_t{0, 0, 0, 0xffff'ffffu, 0},
+      state_t{0, 0, 0, 0, 0xffff'ffffu},
+      state_t{0, 0, 0, 0, 1},
+  };
+  for (const state_t &s : states) {
+    const sse_state x = eval_to_sse(s);
+    for (unsigned n = 0; n <= 80; ++n) {
+      EXPECT_EQ(convert_state(rule30_sse_step_n(x, n)), rule30_step_n(s, n)) << "n = " << n;
+      EXPECT_EQ(convert_state(rule30_sse_step_n(x, n)),
+                convert_state(rule30_avx512_step_n(eval_to_vector(s), n)))
+          << "n = " << n;
+    }
+  }
+}
+
+TEST(SseKernels, CertifySseVerifiesInterval7) {
+  // interval + 1 = 8 exercises the remainder path in certify_sse.
+  const state_t begin{0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu};
+  const std::string begin_hex = state_hex(begin);
+  const std::string end_hex = state_hex(rule30_step_n(begin, 8));
+  std::array<attested_state, 4> states{};
+  for (auto &s : states)
+    s = std::make_tuple(8u, std::string_view{begin_hex}, std::string_view{end_hex});
+  certify_sse(states.data(), 7);
+}
+
+TEST(SseKernels, CertifySseVerifiesInterval15) {
+  const state_t begin{0xdead'beefu, 0x1234'5678u, 0x9abc'def0u, 0x5555'5555u, 0xaaaa'aaaau};
+  const std::string begin_hex = state_hex(begin);
+  const std::string end_hex = state_hex(rule30_step_n(begin, 16));
+  std::array<attested_state, 4> states{};
+  for (auto &s : states)
+    s = std::make_tuple(16u, std::string_view{begin_hex}, std::string_view{end_hex});
+  certify_sse(states.data(), 15);
+}
+
+// ---------------------------------------------------------------------------
 // AVX512 kernels
 // ---------------------------------------------------------------------------
 
@@ -748,15 +886,6 @@ TEST(Certifier, RejectsConflictingDuplicate) {
   EXPECT_DEATH(run(), "terminate called");
   std::remove(path.c_str());
 }
-
-namespace {
-
-// hex form of a state, for certify_* attested_state inputs.
-std::string state_hex(const state_t &s) {
-  return std::format("{:08x}{:08x}{:08x}{:08x}{:08x}", s[0], s[1], s[2], s[3], s[4]);
-}
-
-} // namespace
 
 TEST(Certifier, Avx2VerifiesInterval7) {
   // interval + 1 = 8 is not a multiple of 16, so this exercises the

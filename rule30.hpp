@@ -89,6 +89,22 @@ __m256i rule30_avx512_skip2_step_n(__m256i, uint64_t n);
 // semantics as rule30_avx512_step_n.
 __m256i rule30_avx512_skip4_step_n(__m256i, uint64_t n);
 
+// SSE4.2 (x86-64-v2) kernels: the state is a pair of __m128i holding the
+// same eight 32-bit lanes as the __m256i form, split low/high. same rule
+// and reconstitute semantics as the AVX2/AVX512 kernels, just 128 bits wide.
+struct sse_state {
+  __m128i lo; // lanes 0..3: s[1], s[0], s[2], s[1]
+  __m128i hi; // lanes 4..7: s[3], s[2], s[4], s[3]
+};
+
+sse_state eval_to_sse(const char[40]);
+sse_state eval_to_sse(const state_t &);
+state_t convert_state(sse_state);
+void report(sse_state, uint64_t);
+
+sse_state rule30_sse_step(sse_state);
+sse_state rule30_sse_step_n(sse_state, uint64_t);
+
 void rule30_128();
 
 // 128-bit kernel: steps the least significant 128 bits of the state (s[1..4])
@@ -98,8 +114,10 @@ state_t rule30_128_step_n(const state_t &, uint64_t n);
 void rule30_scalar(save_state, uint64_t interval = DEFAULT_INTERVAL);
 void rule30_avx2(save_state, uint64_t interval = DEFAULT_INTERVAL);
 void rule30_avx512(save_state, uint64_t interval = DEFAULT_INTERVAL);
+void rule30_sse(save_state, uint64_t interval = DEFAULT_INTERVAL);
 void rule30_avx2(save_state, uint64_t, const char[40], uint64_t interval = DEFAULT_INTERVAL);
 void rule30_avx512(save_state, uint64_t, const char[40], uint64_t interval = DEFAULT_INTERVAL);
+void rule30_sse(save_state, uint64_t, const char[40], uint64_t interval = DEFAULT_INTERVAL);
 
 // A checkpoint file parsed into entries sorted by index, with the checkpoint
 // interval inferred from the gaps between consecutive indices. Out-of-order
@@ -121,6 +139,7 @@ using attested_state = std::tuple<uint64_t, std::string_view, std::string_view>;
 
 void certify_avx512(const attested_state *, uint64_t interval = DEFAULT_INTERVAL); // implicitly takes 8 states
 void certify_avx2(const attested_state *, uint64_t interval = DEFAULT_INTERVAL);   // implicitly takes 4 states
+void certify_sse(const attested_state *, uint64_t interval = DEFAULT_INTERVAL);    // implicitly takes 4 states
 
 typedef void (*certify_function)(const attested_state *, uint64_t);
 
