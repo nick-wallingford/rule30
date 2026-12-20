@@ -39,13 +39,6 @@ __m256i __attribute__((noinline)) eval_to_vector(const char *s) {
   return _mm256_setr_epi32(a[1], a[0], a[2], a[1], a[3], a[2], a[4], a[3]);
 }
 
-__m256i __attribute__((noinline)) eval_to_vector(const state_t &s) {
-  return _mm256_setr_epi32(static_cast<int32_t>(s[1]), static_cast<int32_t>(s[0]),
-                           static_cast<int32_t>(s[2]), static_cast<int32_t>(s[1]),
-                           static_cast<int32_t>(s[3]), static_cast<int32_t>(s[2]),
-                           static_cast<int32_t>(s[4]), static_cast<int32_t>(s[3]));
-}
-
 // one generation of rule 30 over the AVX2 lane state (no reconstitute, no I/O).
 __m256i rule30_avx2_step(__m256i x) {
   return _mm256_xor_si256(x, _mm256_or_si256(_mm256_add_epi64(x, x), _mm256_slli_epi64(x, 2)));

@@ -1,6 +1,7 @@
 #include <benchmark/benchmark.h>
 
 #include "rule30.hpp"
+#include "rule30_test_kernels.hpp"
 
 // a fixed, reproducible input state with bits set across all five words.
 static state_t bench_state() {

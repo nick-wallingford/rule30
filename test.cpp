@@ -1,4 +1,5 @@
 #include "rule30.hpp"
+#include "rule30_test_kernels.hpp"
 #include <fcntl.h>
 #include <gtest/gtest.h>
 #include <gtest/gtest-death-test.h>

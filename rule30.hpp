@@ -49,29 +49,13 @@ state_t convert_state(__m256i);
 state_t convert_state(uint64_t, uint64_t, uint64_t);
 
 __m256i eval_to_vector(const char[40]);
-__m256i eval_to_vector(const state_t &);
 void report(__m256i x, uint64_t i);
 uint32_t string_to_hex(std::string_view);
 
-// scalar array kernels: pure 160-bit rule-30 over the canonical state form.
-// used by the unit tests and convert_state round-trips; the hot search loop
-// in rule30_scalar() steps three uint64_t words directly to stay bit-identical
-// to the historical output.
-state_t rule30_step(const state_t &);
+// scalar array kernel: pure 160-bit rule-30 over the canonical state form.
+// the hot search loop in rule30_scalar() steps three uint64_t words directly
+// to stay bit-identical to the historical output.
 state_t rule30_step_n(const state_t &, uint64_t n);
-
-// skip-ahead variant: advances two generations per block using the closed
-// form  new[p] = old[p] ^ ((old[p-1] == old[p-2]) & (old[p-3] | old[p-4]))
-// (in LSB-first bit terms; see rule30_skip2_step_n in rule30.cpp), then a
-// single generation for an odd remainder. same semantics as rule30_step_n.
-state_t rule30_skip2_step_n(const state_t &, uint64_t n);
-
-// skip-ahead variant: advances four generations per block as two chained
-// two-generation skips, reconstituting only once per block (the dependency
-// radius is 8, so only the low 8 bits of a and b go stale), then falls back
-// to rule30_skip2_step_n's two-generation and single-generation paths for
-// the remainder. same semantics as rule30_step_n.
-state_t rule30_skip4_step_n(const state_t &, uint64_t n);
 
 // AVX2 kernels (single generation per call; no reporting, no saving)
 __m256i rule30_avx2_step(__m256i);
@@ -80,14 +64,6 @@ __m256i rule30_avx2_step_n(__m256i, uint64_t n);
 // AVX512 kernels (single generation per call; no reporting, no saving)
 __m256i rule30_avx512_step(__m256i);
 __m256i rule30_avx512_step_n(__m256i, uint64_t n);
-
-__m256i rule30_avx512_skip2_step_n(__m256i, uint64_t n);
-
-// AVX512 four-generation skip: computes x1..x8 as bitshifts of x, then the
-// four-generation advance directly with ternary-logic / xor instructions
-// (see skip4 in rule30_avx512.cpp); no chaining of skip2 calls. same
-// semantics as rule30_avx512_step_n.
-__m256i rule30_avx512_skip4_step_n(__m256i, uint64_t n);
 
 // SSE4.2 (x86-64-v2) kernels: the state is a pair of __m128i holding the
 // same eight 32-bit lanes as the __m256i form, split low/high. same rule
@@ -98,7 +74,6 @@ struct sse_state {
 };
 
 sse_state eval_to_sse(const char[40]);
-sse_state eval_to_sse(const state_t &);
 state_t convert_state(sse_state);
 void report(sse_state, uint64_t);
 
@@ -106,10 +81,6 @@ sse_state rule30_sse_step(sse_state);
 sse_state rule30_sse_step_n(sse_state, uint64_t);
 
 void rule30_128();
-
-// 128-bit kernel: steps the least significant 128 bits of the state (s[1..4])
-// as a GCC __uint128_t; the most significant word s[0] is passed through.
-state_t rule30_128_step_n(const state_t &, uint64_t n);
 
 void rule30_scalar(save_state, uint64_t interval = DEFAULT_INTERVAL);
 void rule30_avx2(save_state, uint64_t interval = DEFAULT_INTERVAL);

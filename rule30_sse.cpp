@@ -54,13 +54,6 @@ sse_state eval_to_sse(const char *s) {
   return sse_state{_mm_setr_epi32(a[1], a[0], a[2], a[1]), _mm_setr_epi32(a[3], a[2], a[4], a[3])};
 }
 
-sse_state eval_to_sse(const state_t &s) {
-  return sse_state{_mm_setr_epi32(static_cast<int32_t>(s[1]), static_cast<int32_t>(s[0]),
-                                  static_cast<int32_t>(s[2]), static_cast<int32_t>(s[1])),
-                   _mm_setr_epi32(static_cast<int32_t>(s[3]), static_cast<int32_t>(s[2]),
-                                  static_cast<int32_t>(s[4]), static_cast<int32_t>(s[3]))};
-}
-
 // one generation of rule 30 over one 128-bit half (no reconstitute, no I/O).
 static inline __m128i step_half(__m128i x) {
   return _mm_xor_si128(x, _mm_or_si128(_mm_add_epi64(x, x), _mm_slli_epi64(x, 2)));

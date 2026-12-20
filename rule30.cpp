@@ -18,32 +18,14 @@
 // and b are revalidated each block but are not part of the 160-bit saved
 // state), so the array form is only used at the report/save boundaries.
 //
-// rule30_step / rule30_step_n below are pure 160-bit cellular-automaton
-// kernels over the array form. They reproduce the AVX2/AVX512 lane kernels
-// bit-for-bit (same rule, same zero-filled boundaries beyond cell 159), so the
-// unit tests can cross-check the scalar and vector step_n results against each
-// other. The hot search loop in rule30_scalar() still steps a, b, c directly to
-// stay bit-identical to the historical output (the original steps three
+// rule30_step_n below is a pure 160-bit cellular-automaton kernel over the
+// array form. It reproduces the AVX2/AVX512 lane kernels bit-for-bit (same
+// rule, same zero-filled boundaries beyond cell 159), so the unit tests can
+// cross-check the scalar and vector step_n results against each other. The
+// hot search loop in rule30_scalar() still steps a, b, c directly to stay
+// bit-identical to the historical output (the original steps three
 // independent 64-bit words).
 // ---------------------------------------------------------------------------
-
-// one generation of rule 30 over the 160-bit array state.
-// bit i of s[i / 32] is the cell at position i (0 = most significant bit).
-// the rule is new[i] = old[i] ^ (old[i + 1] | old[i + 2]), with cells past 159
-// read as 0, matching the AVX lane kernels' zero-filled high boundary.
-state_t rule30_step(const state_t &s) {
-  state_t r{};
-  for (unsigned i = 0; i < 160; ++i) {
-    // cell i is bit (31 - i % 32) of s[i / 32] (0 = most significant bit).
-    const unsigned bit = 31 - i % 32;
-    const uint32_t left = (s[i / 32] >> bit) & 1u;
-    const uint32_t mid = (i + 1 < 160) ? (s[(i + 1) / 32] >> (31 - (i + 1) % 32)) & 1u : 0u;
-    const uint32_t right = (i + 2 < 160) ? (s[(i + 2) / 32] >> (31 - (i + 2) % 32)) & 1u : 0u;
-    const uint32_t v = left ^ (mid | right);
-    r[i / 32] |= v << bit;
-  }
-  return r;
-}
 
 // pack a 160-bit state into the three overlapping 64-bit words used by the
 // scalar kernels and the report function: a holds cells 0-63, b cells 48-111
@@ -113,101 +95,6 @@ state_t rule30_step_n(const state_t &s, uint64_t n) {
   }
 
   // step the remaining generations (fewer than 8) one at a time.
-  for (; n; --n) {
-    a ^= a << 1 | a << 2;
-    b ^= b << 1 | b << 2;
-    c ^= c << 1 | c << 2;
-  }
-
-  return convert_state(a, b, c);
-}
-
-// one two-generation skip over a single 64-bit word, in the same shift-left
-// orientation as the one-generation update (x ^= x << 1 | x << 2). writing
-// x1 = x << 1, x2 = x << 2, x3 = x << 3, x4 = x << 4, two generations give
-//   new = x ^ ((~(x1 ^ x2)) & (x3 | x4))
-// i.e. bit p flips iff old[p-1] == old[p-2] and (old[p-3] | old[p-4]) is set.
-// this uses only the old word, so callers must evaluate all words before
-// storing any of them. as with the one-generation update, the low bits of a
-// word (which would need neighbours from the next word) come out wrong and
-// are reconstituted by the caller.
-static uint64_t skip2_word(uint64_t x) {
-  const uint64_t x1 = x << 1;
-  const uint64_t x2 = x << 2;
-  const uint64_t x3 = x << 3;
-  const uint64_t x4 = x << 4;
-  return x ^ ((~(x1 ^ x2)) & (x3 | x4));
-}
-
-// advance the array state by n generations in blocks of two, using the
-// closed two-generation form above, then one generation for an odd
-// remainder. the words are packed, skipped and converted exactly as in
-// rule30_step_n, with the same reconstitute after each block (the low 16
-// bits of a and b are revalidated from the high 16 bits of b and c).
-state_t rule30_skip2_step_n(const state_t &s, uint64_t n) {
-  uint64_t a, b, c;
-  pack_state(s, a, b, c);
-
-  for (; n >= 2; n -= 2) {
-    a = skip2_word(a);
-    b = skip2_word(b);
-    c = skip2_word(c);
-
-    // reconstitute. this revalidates the low 16 bits of a and b.
-    a &= 0xffff'ffff'ffff'0000llu;
-    a |= b >> 48;
-    b &= 0xffff'ffff'ffff'0000llu;
-    b |= c >> 48;
-  }
-
-  // step the remaining generation (if any) one at a time.
-  for (; n; --n) {
-    a ^= a << 1 | a << 2;
-    b ^= b << 1 | b << 2;
-    c ^= c << 1 | c << 2;
-  }
-
-  return convert_state(a, b, c);
-}
-
-// advance the array state by n generations in blocks of four. each block is
-// two chained two-generation skips with a single reconstitute: after the
-// first skip only the low 4 bits of a and b are stale, after the second only
-// the low 8 bits are, and the reconstitute restores the low 16 bits of both
-// from the high 16 bits of b and c, which are correct throughout. the
-// remainder (< 4) uses one two-generation skip (with reconstitute) if n >= 2
-// and one single generation otherwise, as in rule30_skip2_step_n.
-state_t rule30_skip4_step_n(const state_t &s, uint64_t n) {
-  uint64_t a, b, c;
-  pack_state(s, a, b, c);
-
-  for (; n >= 4; n -= 4) {
-    a = skip2_word(skip2_word(a));
-    b = skip2_word(skip2_word(b));
-    c = skip2_word(skip2_word(c));
-
-    // reconstitute once per four generations. this revalidates the low 16
-    // bits of a and b (only the low 8 were stale).
-    a &= 0xffff'ffff'ffff'0000llu;
-    a |= b >> 48;
-    b &= 0xffff'ffff'ffff'0000llu;
-    b |= c >> 48;
-  }
-
-  if (n >= 2) {
-    a = skip2_word(a);
-    b = skip2_word(b);
-    c = skip2_word(c);
-
-    // reconstitute. this revalidates the low 16 bits of a and b.
-    a &= 0xffff'ffff'ffff'0000llu;
-    a |= b >> 48;
-    b &= 0xffff'ffff'ffff'0000llu;
-    b |= c >> 48;
-    n -= 2; // the skip above consumed two generations; 0 or 1 remain.
-  }
-
-  // step the remaining generation (if any) one at a time.
   for (; n; --n) {
     a ^= a << 1 | a << 2;
     b ^= b << 1 | b << 2;
@@ -342,28 +229,6 @@ checkpoint_file read_checkpoint_file(const std::filesystem::path &p) {
   }
   result.interval = detected;
   return result;
-}
-
-// advance the least significant 128 bits of the state by n generations using
-// GCC's 128-bit integer. s[1..4] are converted to a __uint128_t (s[1] the most
-// significant word, matching state_t's big-endian word order), stepped with
-// x ^= (x << 1) | (x << 2), and converted back. the most significant word s[0]
-// is not part of the 128-bit state and is passed through unchanged.
-state_t rule30_128_step_n(const state_t &s, uint64_t n) {
-  __uint128_t x = static_cast<__uint128_t>(s[1]) << 96
-                | static_cast<__uint128_t>(s[2]) << 64
-                | static_cast<__uint128_t>(s[3]) << 32
-                | s[4];
-
-  for (; n; --n)
-    x ^= (x << 1) | (x << 2);
-
-  state_t r = s;
-  r[4] = static_cast<uint32_t>(x);
-  r[3] = static_cast<uint32_t>(x >> 32);
-  r[2] = static_cast<uint32_t>(x >> 64);
-  r[1] = static_cast<uint32_t>(x >> 96);
-  return r;
 }
 
 void rule30_128() {
