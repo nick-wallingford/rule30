@@ -192,7 +192,7 @@ int main(int c, const char **argv) {
       break;
     }
     default:
-      std::println("only implemented avx2 and avx512");
+      std::println("only implemented avx512, avx2, and sse4.2");
       return 7;
     }
   } else {
