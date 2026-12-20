@@ -52,20 +52,80 @@ __m256i rule30_avx2_step(__m256i x) {
 }
 
 // advance the AVX2 state by n generations (n need not be a multiple of 16).
+// the remainder of n modulo 16 is handled with a fallthrough switch, then the
+// remaining whole 16-generation blocks run unrolled with the reconstitute
+// shuffle at the end of each block.
 __m256i rule30_avx2_step_n(__m256i x, unsigned n) {
-  while (n--)
-    x = rule30_avx2_step(x);
-  return x;
-}
-
-// one 16-generation block: n generations (multiple of 16) followed by the
-// reconstitute shuffle that revalidates the lower 32 bits of the first three
-// lanes. no I/O, no state saving.
-__m256i rule30_avx2_block(__m256i x, unsigned n) {
   const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
-  while (n--)
+
+  switch (n & 15) {
+  case 15:
     x = rule30_avx2_step(x);
-  return _mm256_permutevar8x32_epi32(x, shuffle);
+    [[fallthrough]];
+  case 14:
+    x = rule30_avx2_step(x);
+    [[fallthrough]];
+  case 13:
+    x = rule30_avx2_step(x);
+    [[fallthrough]];
+  case 12:
+    x = rule30_avx2_step(x);
+    [[fallthrough]];
+  case 11:
+    x = rule30_avx2_step(x);
+    [[fallthrough]];
+  case 10:
+    x = rule30_avx2_step(x);
+    [[fallthrough]];
+  case 9:
+    x = rule30_avx2_step(x);
+    [[fallthrough]];
+  case 8:
+    x = rule30_avx2_step(x);
+    [[fallthrough]];
+  case 7:
+    x = rule30_avx2_step(x);
+    [[fallthrough]];
+  case 6:
+    x = rule30_avx2_step(x);
+    [[fallthrough]];
+  case 5:
+    x = rule30_avx2_step(x);
+    [[fallthrough]];
+  case 4:
+    x = rule30_avx2_step(x);
+    [[fallthrough]];
+  case 3:
+    x = rule30_avx2_step(x);
+    [[fallthrough]];
+  case 2:
+    x = rule30_avx2_step(x);
+    [[fallthrough]];
+  case 1:
+    x = rule30_avx2_step(x);
+    x = _mm256_permutevar8x32_epi32(x, shuffle);
+  }
+
+  for (n >>= 4; n--;) {
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = rule30_avx2_step(x);
+    x = _mm256_permutevar8x32_epi32(x, shuffle);
+  }
+  return x;
 }
 
 static void __attribute__((noinline)) rule30_avx2(save_state ss_func, uint64_t i, __m256i x, uint64_t interval) {
@@ -73,7 +133,7 @@ static void __attribute__((noinline)) rule30_avx2(save_state ss_func, uint64_t i
     // update elements.
     // these 16 lines updates the upper 32 bit of all 4 elements
     // and the lower 32 bits of the final element.
-    x = rule30_avx2_block(x, 16);
+    x = rule30_avx2_step_n(x, 16);
     i += 16;
     const uint64_t next = i + 1;
     if (!(next & interval) && ss_func) [[unlikely]]

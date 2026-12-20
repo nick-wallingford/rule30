@@ -179,10 +179,15 @@ TEST(Avx2Kernels, StepNAvx512Equivalent) {
 }
 
 TEST(Avx2Kernels, BlockEqualsStepsPlusShuffle) {
+  // rule30_avx2_step_n's whole-block path runs 16 plain steps followed by the
+  // reconstitute shuffle, so a 16-generation advance equals 16 steps + one
+  // shuffle.
   __m256i y = _mm256_setr_epi64x(0, 0, 0, 1);
-  const __m256i block = rule30_avx2_block(y, 16);
+  const __m256i block = rule30_avx2_step_n(y, 16);
 
-  __m256i manual = rule30_avx2_step_n(y, 16);
+  __m256i manual = y;
+  for (int k = 0; k < 16; k++)
+    manual = rule30_avx2_step(manual); // 16 plain steps
   const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
   manual = _mm256_permutevar8x32_epi32(manual, shuffle);
 
@@ -193,16 +198,20 @@ TEST(Avx2Kernels, BlockEqualsStepsPlusShuffle) {
 }
 
 TEST(Avx2Kernels, BlockIsStepsPlusReconstitute) {
-  // rule30_avx2_block(x, n) advances n generations then applies the
-  // reconstitute shuffle exactly once. So a 32-generation block equals 32
-  // single steps followed by a single shuffle (NOT two 16-blocks, since each
-  // block reconstitutes independently).
+  // rule30_avx2_step_n(x, n) follows every 16 generations with one reconstitute
+  // shuffle, so a 32-generation advance equals 32 steps with a shuffle after
+  // the first 16 and after the second 16 (two shuffles total, one per 16-block).
   __m256i y = _mm256_setr_epi64x(0, 0, 0, 1);
-  const __m256i once = rule30_avx2_block(y, 32);
+  const __m256i once = rule30_avx2_step_n(y, 32);
 
-  __m256i manual = rule30_avx2_step_n(y, 32);
   const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
-  manual = _mm256_permutevar8x32_epi32(manual, shuffle);
+  __m256i manual = y;
+  for (int k = 0; k < 16; k++)
+    manual = rule30_avx2_step(manual); // 16 plain steps
+  manual = _mm256_permutevar8x32_epi32(manual, shuffle); // reconstitute at 16
+  for (int k = 0; k < 16; k++)
+    manual = rule30_avx2_step(manual); // 16 more plain steps
+  manual = _mm256_permutevar8x32_epi32(manual, shuffle); // reconstitute at 32
 
   std::array<int32_t, 8> r1, r2;
   _mm256_storeu_si256(reinterpret_cast<__m256i *>(r1.data()), once);
@@ -227,9 +236,14 @@ TEST(Avx512Kernels, StepMatchesKnownLanes) {
 }
 
 TEST(Avx512Kernels, BlockEqualsStepsPlusShuffle) {
+  // rule30_avx512_step_n's whole-block path runs 16 plain steps followed by the
+  // reconstitute shuffle, so a 16-generation advance equals 16 steps + one
+  // shuffle.
   __m256i y = _mm256_setr_epi64x(0, 0, 0, 1);
-  const __m256i block = rule30_avx512_block(y, 16);
-  __m256i manual = rule30_avx512_step_n(y, 16);
+  const __m256i block = rule30_avx512_step_n(y, 16);
+  __m256i manual = y;
+  for (int k = 0; k < 16; k++)
+    manual = rule30_avx512_step(manual);
   const __m256i shuffle = _mm256_setr_epi32(3, 1, 5, 3, 7, 5, 6, 7);
   manual = _mm256_permutevar8x32_epi32(manual, shuffle);
   std::array<int32_t, 8> r1, r2;

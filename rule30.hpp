@@ -36,13 +36,10 @@ state_t rule30_step_n(const state_t &, unsigned n);
 // AVX2 kernels (single generation per call; no reporting, no saving)
 __m256i rule30_avx2_step(__m256i);
 __m256i rule30_avx2_step_n(__m256i, unsigned n);
-// one block: n generations + reconstitute (n must be a multiple of 16)
-__m256i rule30_avx2_block(__m256i, unsigned n);
 
 // AVX512 kernels (single generation per call; no reporting, no saving)
 __m256i rule30_avx512_step(__m256i);
 __m256i rule30_avx512_step_n(__m256i, unsigned n);
-#define rule30_avx512_block rule30_avx512_step_n
 
 void rule30_128();
 
