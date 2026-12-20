@@ -412,6 +412,84 @@ TEST(Certifier, RejectsInconsistentGap) {
 }
 
 // ---------------------------------------------------------------------------
+// read_checkpoint_file (backs the -continue option)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// helper for the -continue error paths inside EXPECT_DEATH.
+void read_cf(const std::string &path) { read_checkpoint_file(path); }
+
+} // namespace
+
+TEST(ReadCheckpointFile, DetectsIntervalAndLargest) {
+  // consecutive checkpoints differ by 16, so the interval is 0xf.
+  const std::string path = write_cert_file({
+      "15 0000000000000000000000000000000000000001",
+      "31 0000000000000000000000000000000000000002",
+      "47 0000000000000000000000000000000000000003",
+  });
+  const checkpoint_file cf = read_checkpoint_file(path);
+  EXPECT_EQ(cf.interval, 0xfu);
+  EXPECT_EQ(cf.entries.size(), 3u);
+  // the largest entry is the highest index, regardless of file order.
+  EXPECT_EQ(cf.entries.rbegin()->first, 47u);
+  EXPECT_EQ(cf.entries.rbegin()->second, "0000000000000000000000000000000000000003");
+  std::remove(path.c_str());
+}
+
+TEST(ReadCheckpointFile, HandlesOutOfOrderFile) {
+  // the same checkpoints written out of order; the map sorts them by index so
+  // the largest is still 47 and the detected interval is unchanged.
+  const std::string path = write_cert_file({
+      "47 0000000000000000000000000000000000000003",
+      "15 0000000000000000000000000000000000000001",
+      "31 0000000000000000000000000000000000000002",
+  });
+  const checkpoint_file cf = read_checkpoint_file(path);
+  EXPECT_EQ(cf.interval, 0xfu);
+  EXPECT_EQ(cf.entries.rbegin()->first, 47u);
+  // entries are stored in increasing index order.
+  auto it = cf.entries.begin();
+  EXPECT_EQ(it->first, 15u);
+  ++it;
+  EXPECT_EQ(it->first, 31u);
+  ++it;
+  EXPECT_EQ(it->first, 47u);
+  std::remove(path.c_str());
+}
+
+TEST(ReadCheckpointFile, RejectsEmptyFile) {
+  const std::string path = write_cert_file({});
+  EXPECT_DEATH((read_cf(path)), "terminate called");
+  std::remove(path.c_str());
+}
+
+TEST(ReadCheckpointFile, RejectsSingleEntry) {
+  const std::string path = write_cert_file({"15 0000000000000000000000000000000000000001"});
+  EXPECT_DEATH((read_cf(path)), "terminate called");
+  std::remove(path.c_str());
+}
+
+TEST(ReadCheckpointFile, RejectsMalformedLine) {
+  const std::string path = write_cert_file({"not a valid line"});
+  EXPECT_DEATH((read_cf(path)), "terminate called");
+  std::remove(path.c_str());
+}
+
+TEST(ReadCheckpointFile, RejectsInconsistentGap) {
+  // the first gap (31 - 15 = 16) fixes the interval to 0xf, but the second gap
+  // (63 - 31 = 32) disagrees, so the file is rejected.
+  const std::string path = write_cert_file({
+      "15 0000000000000000000000000000000000000001",
+      "31 0000000000000000000000000000000000000002",
+      "63 0000000000000000000000000000000000000003",
+  });
+  EXPECT_DEATH((read_cf(path)), "terminate called");
+  std::remove(path.c_str());
+}
+
+// ---------------------------------------------------------------------------
 // interval validation (mirrors the -interval command line check)
 // ---------------------------------------------------------------------------
 

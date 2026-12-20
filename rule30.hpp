@@ -76,6 +76,21 @@ void rule30_avx512(save_state, uint64_t interval = DEFAULT_INTERVAL);
 void rule30_avx2(save_state, uint64_t, const char[40], uint64_t interval = DEFAULT_INTERVAL);
 void rule30_avx512(save_state, uint64_t, const char[40], uint64_t interval = DEFAULT_INTERVAL);
 
+// A checkpoint file parsed into entries sorted by index, with the checkpoint
+// interval inferred from the gaps between consecutive indices. Out-of-order
+// files are handled by sorting; the largest checkpoint is the entry with the
+// highest index.
+struct checkpoint_file {
+  std::map<uint64_t, std::string> entries; // index -> 40-hex state, sorted by index
+  uint64_t interval;                       // detected interval (2^k - 1)
+};
+
+// reads and parses a checkpoint file, detecting the interval from the gaps
+// between consecutive indices. terminates the process with a message on a
+// malformed line, an empty file, a single entry (no gap to infer the interval
+// from), or gaps that are inconsistent or not a power of two.
+checkpoint_file read_checkpoint_file(const std::filesystem::path &);
+
 // end index, begin state, end state
 using attested_state = std::tuple<uint64_t, std::string_view, std::string_view>;
 

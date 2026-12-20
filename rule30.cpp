@@ -1,9 +1,13 @@
 #include "rule30.hpp"
 #include <bit>
+#include <charconv>
 #include <cstdint>
 #include <exception>
+#include <fstream>
 #include <iostream>
+#include <limits>
 #include <print>
+#include <string>
 
 // ---------------------------------------------------------------------------
 // scalar kernels
@@ -93,6 +97,71 @@ uint32_t string_to_hex(std::string_view s) {
     }
   }
   return r;
+}
+
+checkpoint_file read_checkpoint_file(const std::filesystem::path &p) {
+  std::ifstream file{p};
+
+  // parse every "<index> <40-hex state>" line into a map sorted by index, so an
+  // out-of-order file is still processed in increasing index order.
+  checkpoint_file result{};
+  auto &entries = result.entries;
+  for (std::string line; std::getline(file, line);) {
+    if (line.size() < 42 || line[line.size() - 41] != ' ') {
+      std::println("invalid line: {}", line);
+      std::cout.flush();
+      std::terminate();
+    }
+
+    uint64_t x{};
+    if (const auto [ptr, ec] = std::from_chars(line.data(), line.data() + line.size() - 41, x); ec != std::errc{}) {
+      std::println("invalid line: {}", line);
+      std::cout.flush();
+      std::terminate();
+    }
+
+    entries.emplace(x, line.substr(line.size() - 40));
+  }
+
+  if (entries.empty()) {
+    std::println("empty file");
+    std::cout.flush();
+    std::terminate();
+  }
+
+  // the interval is fixed by the first gap between consecutive indices; every
+  // later gap must agree. gaps are index+1 and must be a power of two.
+  constexpr uint64_t not_detected = std::numeric_limits<uint64_t>::max();
+  uint64_t detected = not_detected;
+  uint64_t prev = 0;
+  bool have_first = false;
+  for (const auto &[x, s] : entries) {
+    if (have_first) {
+      const uint64_t gap = x - prev;
+      if (gap == 0 || ((gap - 1) & gap) != 0) {
+        std::println("cannot detect interval: gap {} between {} and {} is not a power of two.", gap, prev, x);
+        std::cout.flush();
+        std::terminate();
+      }
+      if (detected == not_detected)
+        detected = gap - 1;
+      else if (gap != detected + 1) {
+        std::println("inconsistent interval: gap between {} and {} is {}, expected {}.", prev, x, gap, detected + 1);
+        std::cout.flush();
+        std::terminate();
+      }
+    }
+    prev = x;
+    have_first = true;
+  }
+
+  if (detected == not_detected) {
+    std::println("cannot detect interval: file needs at least two entries.");
+    std::cout.flush();
+    std::terminate();
+  }
+  result.interval = detected;
+  return result;
 }
 
 void rule30_128() {
