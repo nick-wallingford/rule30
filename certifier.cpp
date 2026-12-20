@@ -4,6 +4,56 @@
 #include <iostream>
 #include <map>
 #include <print>
+#include <string>
+
+#if defined(__linux__)
+#include <sched.h>
+#endif
+
+// Is simultaneous multithreading enabled? On Linux the kernel reports this
+// in /sys/devices/system/cpu/smt/active ("1" = active). Any failure to read
+// or parse that file means the state is unknown, which is treated as "not
+// active". On other platforms there is no known detection, so the stub
+// returns false.
+#if defined(__linux__)
+static bool smt_active() {
+  std::ifstream in{"/sys/devices/system/cpu/smt/active"};
+  std::string value;
+  if (!std::getline(in, value))
+    return false;
+  return value == "1";
+}
+#else
+static bool smt_active() { return false; }
+#endif
+
+// Pin the calling thread (workers pin themselves, since affinity is a
+// per-thread property). cpu_count is hardware_concurrency() and half is
+// cpu_count / 2: the first half of the workers is pinned individually to
+// the CPUs in [half, cpu_count - 1], and when SMT is not active the
+// remaining workers are pinned to the pool of CPUs in [0, half - 1]. With
+// SMT active the worker count is half, so every worker takes the
+// individual-CPU branch. Pinning is best effort: a failure (for example,
+// a CPU outside the process's allowed set) is ignored rather than fatal.
+#if defined(__linux__)
+static void pin_worker(unsigned index, unsigned cpu_count, bool smt) {
+  if (cpu_count < 2)
+    return;
+  const unsigned half = cpu_count / 2;
+  if (index >= half && smt)
+    return;
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  if (index < half)
+    CPU_SET(half + index, &set);
+  else
+    for (unsigned cpu = 0; cpu < half; ++cpu)
+      CPU_SET(cpu, &set);
+  (void)sched_setaffinity(0, sizeof(set), &set);
+}
+#else
+static void pin_worker(unsigned, unsigned, bool) {}
+#endif
 
 certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path &p)
     : f{f}, count_per{n}, interval{DEFAULT_INTERVAL} {
@@ -123,11 +173,19 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
 
   // hardware_concurrency() may return 0 when the count is unknown; still
   // spawn at least one worker so wait() does not return before verifying.
-  const unsigned workers = std::max(1u, std::thread::hardware_concurrency());
+  // With SMT active there are two logical CPUs per physical core, so use
+  // one worker per core (half the reported count); otherwise one worker
+  // per logical CPU.
+  const unsigned cpu_count = std::thread::hardware_concurrency();
+  const bool smt = smt_active();
+  const unsigned workers = cpu_count == 0 ? 1u : (smt ? std::max(1u, cpu_count / 2) : cpu_count);
   threads.reserve(workers);
 
   for (unsigned i = 0; i < workers; ++i)
-    threads.emplace_back([this]() { run(); });
+    threads.emplace_back([this, i, cpu_count, smt]() {
+      pin_worker(i, cpu_count, smt);
+      run();
+    });
 }
 
 void certifier::run() {
