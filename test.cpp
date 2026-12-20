@@ -75,15 +75,25 @@ TEST(ScalarKernels, InitialStateSteps) {
 TEST(ScalarKernels, StepNMatchesRepeatedStep) {
   state_t a = kInitialState;
   state_t b = kInitialState;
+  state_t c = kInitialState;
   for (int i = 0; i < 40; ++i) {
     a = rule30_step(a);
     b = rule30_step_n(b, 1);
+    c = rule30_128_step_n(c, 1);
     EXPECT_EQ(a, b) << "generation " << i;
+    // the 128-bit kernel only steps the least significant 128 bits (s[1..4]);
+    // s[0] is passed through, so compare just those words.
+    EXPECT_EQ(a[1], c[1]) << "generation " << i;
+    EXPECT_EQ(a[2], c[2]) << "generation " << i;
+    EXPECT_EQ(a[3], c[3]) << "generation " << i;
+    EXPECT_EQ(a[4], c[4]) << "generation " << i;
   }
   // step_n(0) is the identity.
   EXPECT_EQ(rule30_step_n(kInitialState, 0), kInitialState);
+  EXPECT_EQ(rule30_128_step_n(kInitialState, 0), kInitialState);
   // step_n(8) == eight single steps.
   EXPECT_EQ(rule30_step_n(kInitialState, 8), rule30_step_n(rule30_step_n(kInitialState, 4), 4));
+  EXPECT_EQ(rule30_128_step_n(kInitialState, 8), rule30_128_step_n(rule30_128_step_n(kInitialState, 4), 4));
 }
 
 TEST(ScalarKernels, StepIsDeterministic) {
@@ -255,7 +265,7 @@ TEST(Avx512Kernels, BlockEqualsStepsPlusShuffle) {
 }
 
 // ---------------------------------------------------------------------------
-// scalar / avx2 / avx512 step_n cross-validation
+// scalar / avx2 / avx512 / 128-bit step_n cross-validation
 // ---------------------------------------------------------------------------
 
 TEST(StepNCrossValidation, ScalarMatchesAvx2AndAvx512) {
@@ -276,6 +286,13 @@ TEST(StepNCrossValidation, ScalarMatchesAvx2AndAvx512) {
     const state_t avx512 = convert_state(rule30_avx512_step_n(v, n));
     EXPECT_EQ(scalar, avx2) << "n = " << n;
     EXPECT_EQ(scalar, avx512) << "n = " << n;
+    // the 128-bit kernel only steps the least significant 128 bits (s[1..4]);
+    // s[0] is not part of its state, so compare just those words.
+    const state_t k128 = rule30_128_step_n(s, n);
+    EXPECT_EQ(scalar[1], k128[1]) << "n = " << n;
+    EXPECT_EQ(scalar[2], k128[2]) << "n = " << n;
+    EXPECT_EQ(scalar[3], k128[3]) << "n = " << n;
+    EXPECT_EQ(scalar[4], k128[4]) << "n = " << n;
   }
 }
 

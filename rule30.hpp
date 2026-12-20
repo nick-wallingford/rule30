@@ -70,6 +70,10 @@ __m256i rule30_avx512_step_n(__m256i, uint64_t n);
 
 void rule30_128();
 
+// 128-bit kernel: steps the least significant 128 bits of the state (s[1..4])
+// as a GCC __uint128_t; the most significant word s[0] is passed through.
+state_t rule30_128_step_n(const state_t &, uint64_t n);
+
 void rule30_scalar(save_state, uint64_t interval = DEFAULT_INTERVAL);
 void rule30_avx2(save_state, uint64_t interval = DEFAULT_INTERVAL);
 void rule30_avx512(save_state, uint64_t interval = DEFAULT_INTERVAL);

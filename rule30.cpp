@@ -235,6 +235,28 @@ checkpoint_file read_checkpoint_file(const std::filesystem::path &p) {
   return result;
 }
 
+// advance the least significant 128 bits of the state by n generations using
+// GCC's 128-bit integer. s[1..4] are converted to a __uint128_t (s[1] the most
+// significant word, matching state_t's big-endian word order), stepped with
+// x ^= (x << 1) | (x << 2), and converted back. the most significant word s[0]
+// is not part of the 128-bit state and is passed through unchanged.
+state_t rule30_128_step_n(const state_t &s, uint64_t n) {
+  __uint128_t x = static_cast<__uint128_t>(s[1]) << 96
+                | static_cast<__uint128_t>(s[2]) << 64
+                | static_cast<__uint128_t>(s[3]) << 32
+                | s[4];
+
+  for (; n; --n)
+    x ^= (x << 1) | (x << 2);
+
+  state_t r = s;
+  r[4] = static_cast<uint32_t>(x);
+  r[3] = static_cast<uint32_t>(x >> 32);
+  r[2] = static_cast<uint32_t>(x >> 64);
+  r[1] = static_cast<uint32_t>(x >> 96);
+  return r;
+}
+
 void rule30_128() {
   std::println("Performing 128 bit integer version");
   // state size is 128 bits.
