@@ -45,15 +45,86 @@ state_t rule30_step(const state_t &s) {
   return r;
 }
 
-// advance the array state by n generations.
-state_t rule30_step_n(const state_t &s, uint64_t n) {
-  state_t r = s;
-  while (n--)
-    r = rule30_step(r);
-  return r;
+// pack a 160-bit state into the three overlapping 64-bit words used by the
+// scalar kernels and the report function: a holds cells 0-63, b cells 48-111
+// and c cells 96-159, so adjacent words share 16 bits. this is the inverse of
+// convert_state for the bits the report reads (the high 48 bits of a and b and
+// all of c); any 160-bit state packs into an in-sync (a, b, c).
+static void pack_state(const state_t &s, uint64_t &a, uint64_t &b, uint64_t &c) {
+  a = static_cast<uint64_t>(s[0]) << 32 | s[1]; // cells 0-63
+  b = (static_cast<uint64_t>(s[1] & 0xffff) << 48) // cells 48-63
+    | (static_cast<uint64_t>(s[2]) << 16)          // cells 64-95
+    | (s[3] >> 16);                                // cells 96-111
+  c = static_cast<uint64_t>(s[3]) << 32 | s[4];    // cells 96-159
 }
 
-static void report(uint64_t a, uint64_t b, uint64_t c, uint64_t i) {
+// advance the array state by n generations, using the same three-word
+// (a, b, c) representation and row-update / reconstitute logic as the scalar
+// search loop in rule30_scalar(). the state is packed into three overlapping
+// 64-bit words - a holds cells 0-63, b cells 48-111 and c cells 96-159, so
+// adjacent words share 16 bits - stepped in blocks of 8 generations with the
+// search loop's reconstitute after each block, then the remaining generations
+// are stepped one at a time and the words are converted back with convert_state.
+//
+// any 160-bit state packs into an in-sync (a, b, c): the shared 16 bits of a
+// and b both come from the low half of s[1], and the shared 16 bits of b and c
+// both come from the high half of s[3]. the reconstitute then keeps the words
+// consistent across blocks, so the result matches the vector kernels for any
+// input state and any n.
+state_t rule30_step_n(const state_t &s, uint64_t n) {
+  // pack the 160-bit state into the three overlapping words.
+  uint64_t a, b, c;
+  pack_state(s, a, b, c);
+
+  // step whole 8-generation blocks, reconstituting after each block exactly as
+  // the scalar search loop does.
+  for (; n >= 8; n -= 8) {
+    // update. this invalidates the lower 16 bits of a and b.
+    a ^= a << 1 | a << 2;
+    b ^= b << 1 | b << 2;
+    c ^= c << 1 | c << 2;
+    a ^= a << 1 | a << 2;
+    b ^= b << 1 | b << 2;
+    c ^= c << 1 | c << 2;
+    a ^= a << 1 | a << 2;
+    b ^= b << 1 | b << 2;
+    c ^= c << 1 | c << 2;
+    a ^= a << 1 | a << 2;
+    b ^= b << 1 | b << 2;
+    c ^= c << 1 | c << 2;
+    a ^= a << 1 | a << 2;
+    b ^= b << 1 | b << 2;
+    c ^= c << 1 | c << 2;
+    a ^= a << 1 | a << 2;
+    b ^= b << 1 | b << 2;
+    c ^= c << 1 | c << 2;
+    a ^= a << 1 | a << 2;
+    b ^= b << 1 | b << 2;
+    c ^= c << 1 | c << 2;
+    a ^= a << 1 | a << 2;
+    b ^= b << 1 | b << 2;
+    c ^= c << 1 | c << 2;
+
+    // reconstitute. this revalidates the lower 16 bits of a and b.
+    a &= 0xffff'ffff'ffff'0000llu;
+    a |= b >> 48;
+    b &= 0xffff'ffff'ffff'0000llu;
+    b |= c >> 48;
+  }
+
+  // step the remaining generations (fewer than 8) one at a time.
+  for (; n; --n) {
+    a ^= a << 1 | a << 2;
+    b ^= b << 1 | b << 2;
+    c ^= c << 1 | c << 2;
+  }
+
+  return convert_state(a, b, c);
+}
+
+static void report(const state_t &s, uint64_t i) {
+  uint64_t a, b, c;
+  pack_state(s, a, b, c);
   int n;
   b >>= 16;
   a >>= 16;
@@ -194,87 +265,34 @@ void rule30_128() {
 
 void rule30_scalar(save_state ss_func, uint64_t interval) {
   std::println("Performing scalar version");
-  // state size is 160 bits.
-  // all 64 bits of c are always valid.
-  // upper 48 bits of a and b are always valid.
-  // lower 16 bits of a and b are only valid between reconstitute and DO steps
-  uint64_t a = 0, b = 0, c = 1;
-  report(a, b, c, 0);
-  a ^= a << 1 | a << 2;
-  b ^= b << 1 | b << 2;
-  c ^= c << 1 | c << 2;
-  report(a, b, c, 1);
-  a ^= a << 1 | a << 2;
-  b ^= b << 1 | b << 2;
-  c ^= c << 1 | c << 2;
-  a ^= a << 1 | a << 2;
-  b ^= b << 1 | b << 2;
-  c ^= c << 1 | c << 2;
-  report(a, b, c, 3);
-  a ^= a << 1 | a << 2;
-  b ^= b << 1 | b << 2;
-  c ^= c << 1 | c << 2;
-  a ^= a << 1 | a << 2;
-  b ^= b << 1 | b << 2;
-  c ^= c << 1 | c << 2;
-  a ^= a << 1 | a << 2;
-  b ^= b << 1 | b << 2;
-  c ^= c << 1 | c << 2;
-  a ^= a << 1 | a << 2;
-  b ^= b << 1 | b << 2;
-  c ^= c << 1 | c << 2;
-  report(a, b, c, 7);
+  // state size is 160 bits. the search starts from a single live cell (cell
+  // 159), i.e. the state_t {0, 0, 0, 0, 1}, and steps it with rule30_step_n.
+  state_t s{0, 0, 0, 0, 1};
+
+  // report the first few generations. the report points are 0, 1, 3 and 7, so
+  // step 1, 2 and 4 generations between them.
+  report(s, 0);
+  s = rule30_step_n(s, 1);
+  report(s, 1);
+  s = rule30_step_n(s, 2);
+  report(s, 3);
+  s = rule30_step_n(s, 4);
+  report(s, 7);
 
   const uint64_t stride = interval + 1;
   for (uint64_t i = 7;;) {
     // step exactly to the next report or save index. report points are 2^k - 1
-    // and save points are where (i + 1) is a multiple of the checkpoint stride;
-    // both are congruent to 7 mod 8, as is the entry index, so the distance to
-    // the next event is always a whole number of 8-generation blocks.
+    // and save points are where (i + 1) is a multiple of the checkpoint stride.
     const uint64_t rep = next_report_index(i);
     const uint64_t sav = ss_func ? next_save_index(i, stride) : UINT64_MAX;
     const uint64_t target = rep < sav ? rep : sav;
 
-    for (uint64_t remaining = target - i; remaining; remaining -= 8) {
-      // update.
-      // this invalidates lower 16 bits of a and b.
-      a ^= a << 1 | a << 2;
-      b ^= b << 1 | b << 2;
-      c ^= c << 1 | c << 2;
-      a ^= a << 1 | a << 2;
-      b ^= b << 1 | b << 2;
-      c ^= c << 1 | c << 2;
-      a ^= a << 1 | a << 2;
-      b ^= b << 1 | b << 2;
-      c ^= c << 1 | c << 2;
-      a ^= a << 1 | a << 2;
-      b ^= b << 1 | b << 2;
-      c ^= c << 1 | c << 2;
-      a ^= a << 1 | a << 2;
-      b ^= b << 1 | b << 2;
-      c ^= c << 1 | c << 2;
-      a ^= a << 1 | a << 2;
-      b ^= b << 1 | b << 2;
-      c ^= c << 1 | c << 2;
-      a ^= a << 1 | a << 2;
-      b ^= b << 1 | b << 2;
-      c ^= c << 1 | c << 2;
-      a ^= a << 1 | a << 2;
-      b ^= b << 1 | b << 2;
-      c ^= c << 1 | c << 2;
-
-      // reconstitute.
-      // this revalidates the lower 16 bits of a and b.
-      a &= 0xffff'ffff'ffff'0000llu;
-      a |= b >> 48;
-      b &= 0xffff'ffff'ffff'0000llu;
-      b |= c >> 48;
-    }
+    s = rule30_step_n(s, target - i);
     i = target;
 
     if (i == sav)
-      ss_func(i, convert_state(a, b, c));
+      ss_func(i, s);
     if (i == rep)
-      report(a, b, c, i);
+      report(s, i);
   }
 }
