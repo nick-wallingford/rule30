@@ -203,16 +203,16 @@ static inline __m256i skip4(__m256i x) {
   const __m256i x8 = _mm256_slli_epi64(x, 8);
 
   // ternary functions, indexed by A | B << 1 | C << 2:
-  //   xor_ab: A ^ B (C ignored)          flip_a: ~A & (B | C)
-  static constexpr int xor_ab = _MM_TERNLOG_A ^ _MM_TERNLOG_B;
+  //   xor_abc: A ^ B ^ C          flip_a: ~A & (B | C)
+  static constexpr int xor_abc = _MM_TERNLOG_A ^ _MM_TERNLOG_B ^ _MM_TERNLOG_C;
   static constexpr int flip_a = ~_MM_TERNLOG_A & (_MM_TERNLOG_B | _MM_TERNLOG_C);
 
   // d_s = x_s ^ x_{s+1}
-  const __m256i d1 = _mm256_ternarylogic_epi64(x1, x2, x1, xor_ab);
-  const __m256i d2 = _mm256_ternarylogic_epi64(x2, x3, x2, xor_ab);
-  const __m256i d3 = _mm256_ternarylogic_epi64(x3, x4, x3, xor_ab);
-  const __m256i d4 = _mm256_ternarylogic_epi64(x4, x5, x4, xor_ab);
-  const __m256i d5 = _mm256_ternarylogic_epi64(x5, x6, x5, xor_ab);
+  const __m256i d1 = _mm256_xor_epi64(x1, x2);
+  const __m256i d2 = _mm256_xor_epi64(x2, x3);
+  const __m256i d3 = _mm256_xor_epi64(x3, x4);
+  const __m256i d4 = _mm256_xor_epi64(x4, x5);
+  const __m256i d5 = _mm256_xor_epi64(x5, x6);
 
   // F_s = ~d_s & (x_{s+2} | x_{s+3})
   const __m256i f1 = _mm256_ternarylogic_epi64(d1, x3, x4, flip_a);
@@ -223,12 +223,12 @@ static inline __m256i skip4(__m256i x) {
 
   // second-stage flip: y_1 ^ y_2 = d_1 ^ (F_2 ^ F_3), y_3 = x_3 ^ F_4,
   // y_4 = x_4 ^ F_5, and the flip is ~(y_1 ^ y_2) & (y_3 | y_4).
-  const __m256i a = _mm256_xor_si256(d1, _mm256_xor_si256(f2, f3));
+  const __m256i a = _mm256_ternarylogic_epi64(d1, f2, f3, xor_abc);
   const __m256i y3 = _mm256_xor_si256(x3, f4);
   const __m256i y4 = _mm256_xor_si256(x4, f5);
   const __m256i flip2 = _mm256_ternarylogic_epi64(a, y3, y4, flip_a);
 
-  return _mm256_xor_si256(_mm256_xor_si256(x, f1), flip2);
+  return _mm256_ternarylogic_epi64(x, f1, flip2, xor_abc);
 }
 
 // advance the AVX512 state by n generations (n need not be a multiple of 4
