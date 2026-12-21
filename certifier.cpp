@@ -63,6 +63,19 @@ static std::string state_hex(const state_t &s) {
   return std::format("{:08x}{:08x}{:08x}{:08x}{:08x}", s[0], s[1], s[2], s[3], s[4]);
 }
 
+// Number of trailing one bits of a 160-bit state, as printed by report().
+// This is the value a certificate file attests for indices of the form
+// 2^k - 1.
+static uint64_t trailing_ones(const state_t &s) {
+  uint64_t n = 0;
+  for (size_t w = s.size(); w--;) {
+    n += std::countr_one(s[w]);
+    if (s[w] != 0xffff'ffffu)
+      break;
+  }
+  return n;
+}
+
 struct triple_check_outcome {
   bool consistent; // both independent recomputations agreed with the worker
   state_t computed;
@@ -150,6 +163,7 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
   bool have_first = false;
 
   for (const auto &[x, s] : prestates) {
+    attested_ends.push_back(x);
     states.emplace_back(x, states.empty() ? pre_initial_state : std::get<2>(states.back()), s);
 
     if (!have_first) {
@@ -173,26 +187,9 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
       }
     }
 
-    if (!(x & (x + 1))) {
-      uint64_t value = 0;
-      for (size_t i = 40; i--;)
-        if (s[i] == 'f' || s[i] == 'F')
-          value += 4;
-        else {
-          uint8_t d = s[i];
-          if ('0' <= d && d <= '9')
-            d ^= '0';
-          else if ('a' <= d && d <= 'f')
-            d -= 'a' - 10;
-          else if ('A' <= d && d <= 'F')
-            d -= 'A' - 10;
-
-          for (; d & 1; d >>= 1)
-            ++value;
-          break;
-        }
-      std::println("cert file attests {} {}", std::countr_one(static_cast<uint64_t>(x)), value);
-    }
+    // No attestation is printed here: the file's claims are only printed
+    // once the corresponding interval has actually been certified, in
+    // wait(). see print_attestation() there.
     prev = x;
   }
 
@@ -227,10 +224,11 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
 void certifier::run() {
   for (;;) {
     std::array<attested_state, 8> a{};
+    int64_t first_end = 0, last_end = 0;
     {
       std::unique_lock lock{m};
       if (stop || states.empty()) {
-        messages.push_back(message{true, {}});
+        messages.push_back(message{message::kind::done, {}, 0, 0});
         cv.notify_one();
         return;
       }
@@ -240,10 +238,19 @@ void certifier::run() {
         a[n++] = states.front();
         states.pop_front();
       }
+      first_end = std::get<0>(a[0]);
+      last_end = std::get<0>(a[n - 1]);
       // pad a short final batch by repeating its last entry, so the
       // certify function always sees count_per states.
       if (n < count_per)
         std::fill(a.begin() + static_cast<std::ptrdiff_t>(n), a.begin() + count_per, a[n - 1]);
+    }
+    // Tell the main thread which range is now being verified, before
+    // computing it, so the progress bar can show the in-flight window.
+    {
+      std::unique_lock lock{m};
+      messages.push_back(message{message::kind::started, {}, first_end, last_end});
+      cv.notify_one();
     }
     for (const auto &r : f(a.data(), interval)) {
       certify_result out = r;
@@ -256,7 +263,7 @@ void certifier::run() {
         out.recomputed = outcome.computed;
       }
       std::unique_lock lock{m};
-      messages.push_back(message{false, out});
+      messages.push_back(message{message::kind::result, out, 0, 0});
       cv.notify_one();
     }
   }
@@ -272,6 +279,78 @@ void certifier::run() {
 // queue so the workers finish early instead of certifying past a known
 // failure.
 void certifier::wait() {
+  // Per-interval progress state, in attested_ends order. A cell is
+  // pending until a worker takes its batch, inflight while that batch is
+  // being verified (failures stay inflight while they are investigated),
+  // and done once the interval is verified.
+  enum class cell_state { pending, inflight, done };
+  std::vector<cell_state> cells(attested_ends.size(), cell_state::pending);
+
+  auto position_of = [&](int64_t end) -> std::optional<size_t> {
+    const auto it = std::lower_bound(attested_ends.begin(), attested_ends.end(), end);
+    if (it != attested_ends.end() && *it == end)
+      return static_cast<size_t>(it - attested_ends.begin());
+    return std::nullopt;
+  };
+
+  // The progress bar is a fixed-width line, redrawn in place. A cell is
+  // '=' when every interval it covers is done, and the cells covering
+  // the smallest and largest in-flight intervals are marked '<' and '>';
+  // the cells between them are '-'. Everything else is a space, so the
+  // window between the markers is exactly the range currently being
+  // verified.
+  constexpr size_t bar_width = 32;
+  auto draw_bar = [&]() {
+    const size_t total = cells.size();
+    const size_t width = std::min(total, bar_width);
+    if (width == 0)
+      return;
+    std::vector<bool> all_done(width, true), any_inflight(width, false);
+    for (size_t c = 0; c < width; ++c) {
+      const size_t lo = c * total / width, hi = (c + 1) * total / width;
+      for (size_t p = lo; p < hi; ++p) {
+        all_done[c] = all_done[c] && cells[p] == cell_state::done;
+        any_inflight[c] = any_inflight[c] || cells[p] == cell_state::inflight;
+      }
+    }
+    std::optional<size_t> inflight_lo, inflight_hi;
+    for (size_t c = 0; c < width; ++c)
+      if (any_inflight[c]) {
+        if (!inflight_lo)
+          inflight_lo = c;
+        inflight_hi = c;
+      }
+    std::string bar{"["};
+    for (size_t c = 0; c < width; ++c) {
+      char ch = ' ';
+      if (all_done[c])
+        ch = '=';
+      else if (inflight_lo && c >= *inflight_lo && c <= *inflight_hi)
+        ch = c == *inflight_lo ? '<' : c == *inflight_hi ? '>' : '-';
+      bar.push_back(ch);
+    }
+    bar.push_back(']');
+    std::print("\r{}", bar);
+    std::cout.flush();
+  };
+
+  auto mark_done = [&](int64_t end) {
+    if (const auto pos = position_of(end))
+      cells[*pos] = cell_state::done;
+  };
+
+  // Print an attestation only once its interval has been certified. The
+  // values are the same ones the file attests for indices of the form
+  // 2^k - 1 (see trailing_ones()).
+  auto print_attestation = [&](const certify_result &r) {
+    if (!(r.end_index & (r.end_index + 1))) {
+      std::println("\ncert file attests {} {} is correct", std::countr_one(static_cast<uint64_t>(r.end_index)),
+                   trailing_ones(r.expected));
+      std::cout.flush();
+      draw_bar();
+    }
+  };
+
   // Failures not yet resolved, kept in increasing end-index order.
   // Batches finish out of order, so a failure may arrive before the
   // failure of the interval that precedes it; hold failures until their
@@ -280,7 +359,7 @@ void certifier::wait() {
   bool failed = false;
 
   auto report_true_failure = [&](const certify_result &r, const state_t &true_state) {
-    std::println("verification failed on interval [{},{}].", r.begin_index, r.end_index);
+    std::println("\nverification failed on interval [{},{}].", r.begin_index, r.end_index);
     std::println("the true state at index {} should be {}", r.end_index, state_hex(true_state));
     std::cout.flush();
     failed = true;
@@ -300,9 +379,15 @@ void certifier::wait() {
     if (first.consistent) {
       const state_t next = std::async(std::launch::async, step_one_interval, first.recomputed, interval).get();
       if (next == second.expected) {
-        std::println("checkpoint {} in the file is incorrect; the true state is {}", second.begin_index,
+        mark_done(first.end_index);
+        mark_done(second.end_index);
+        std::println("\ncheckpoint {} in the file is incorrect; the true state is {}", second.begin_index,
                      state_hex(first.recomputed));
         std::cout.flush();
+        draw_bar();
+        // second's end state has just been certified via the recomputed
+        // starting state, so its attestation (if any) is correct too.
+        print_attestation(second);
         return false;
       }
       report_true_failure(second, next);
@@ -316,6 +401,7 @@ void certifier::wait() {
     report_true_failure(r, r.consistent ? r.recomputed : r.computed);
   };
 
+  draw_bar();
   while (!failed) {
     message msg;
     {
@@ -326,16 +412,31 @@ void certifier::wait() {
       msg = messages.front();
       messages.pop_front();
     }
-    if (msg.done) {
+    if (msg.type == message::kind::done) {
       std::unique_lock lock{m};
       ++workers_done;
+      continue;
+    }
+    if (msg.type == message::kind::started) {
+      const auto first = position_of(msg.first_end);
+      const auto last = position_of(msg.last_end);
+      if (first && last && *first <= *last)
+        for (size_t p = *first; p <= *last; ++p)
+          if (cells[p] == cell_state::pending)
+            cells[p] = cell_state::inflight;
+      draw_bar();
       continue;
     }
 
     const certify_result &r = msg.result;
     if (r.ok) {
-      std::println("verified [{},{}]", r.begin_index, r.end_index);
-      std::cout.flush();
+      // The padded final batch can deliver the same interval twice;
+      // ignore the duplicate.
+      if (const auto pos = position_of(r.end_index); pos && cells[*pos] == cell_state::done)
+        continue;
+      mark_done(r.end_index);
+      draw_bar();
+      print_attestation(r);
       continue;
     }
 
@@ -392,6 +493,11 @@ void certifier::wait() {
     const certify_result r = pending.front();
     pending.pop_front();
     report_isolated(r);
+  }
+
+  if (!failed) {
+    draw_bar();
+    std::println();
   }
 
   for (auto &t : threads)

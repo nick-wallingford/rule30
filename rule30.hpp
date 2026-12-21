@@ -148,12 +148,21 @@ class certifier {
   std::deque<attested_state> states;
   std::vector<std::thread> threads;
 
-  // messages from workers to the main thread: one result per attested
-  // interval, plus one done sentinel per worker when it exhausts the work
-  // queue. wait() pops messages and is the only place that prints results.
+  // distinct end indices, in work order. used by wait() to map a result to
+  // its position on the progress bar.
+  std::vector<int64_t> attested_ends;
+
+  // messages from workers to the main thread: a started notice when a
+  // worker takes a batch (so wait() can show the range currently being
+  // verified), one result per attested interval, plus one done sentinel
+  // per worker when it exhausts the work queue. wait() pops messages and
+  // is the only place that prints results.
   struct message {
-    bool done = false;
+    enum class kind { started, result, done };
+    kind type = kind::done;
     certify_result result{};
+    int64_t first_end = 0; // started only: end index of the batch's first interval
+    int64_t last_end = 0;  // started only: end index of the batch's last interval
   };
   std::deque<message> messages;
   std::condition_variable cv;
