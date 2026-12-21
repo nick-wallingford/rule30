@@ -300,196 +300,256 @@ void certifier::run() {
   }
 }
 
-// The main thread: pop worker messages, print successes, and investigate
-// failures. Failures arrive already triple-checked by their worker (see
-// run()). If a second failure arrives for the immediately following
-// interval, the first failure's recomputed end state is used as the
-// starting point for that interval: if it then verifies, only the shared
-// line in the file was wrong; otherwise the failure is real. Only a
-// confirmed real failure is reported as such, and it empties the work
-// queue so the workers finish early instead of certifying past a known
-// failure.
-void certifier::wait() {
-  // Per-interval progress state, in attested_ends order. A cell is
-  // pending until a worker takes its batch, inflight while that batch is
-  // being verified (failures stay inflight while they are investigated),
-  // and done once the interval is verified.
-  enum class cell_state { pending, inflight, done };
-  std::vector<cell_state> cells(attested_ends.size(), cell_state::pending);
+std::optional<size_t> certifier::position_of(int64_t end) const {
+  const auto it = std::lower_bound(attested_ends.begin(), attested_ends.end(), end);
+  if (it != attested_ends.end() && *it == end)
+    return static_cast<size_t>(it - attested_ends.begin());
+  return std::nullopt;
+}
 
-  auto position_of = [&](int64_t end) -> std::optional<size_t> {
-    const auto it = std::lower_bound(attested_ends.begin(), attested_ends.end(), end);
-    if (it != attested_ends.end() && *it == end)
-      return static_cast<size_t>(it - attested_ends.begin());
-    return std::nullopt;
-  };
-
-  // The progress bar spans the full terminal width (brackets included),
-  // re-queried on every draw so it follows terminal resizes. A cell is
-  // '=' when every interval it covers is done, and the cells covering
-  // the smallest and largest in-flight intervals are marked '<' and '>';
-  // the cells between them are '-'. Everything else is a space, so the
-  // window between the markers is exactly the range currently being
-  // verified.
-  //
-  // On a terminal the bar is pinned to the bottom row: the scroll region
-  // is set to lines 1..rows-1, so message lines printed at the bottom of
-  // that region scroll up while the bar row is outside the region and
-  // never scrolls. draw_bar() leaves the cursor on the last scrollable
-  // line, ready for the next message. Off a terminal there is no bottom
-  // row, so the bar is simply redrawn in place with '\r' at a fallback
-  // width of 80 columns.
-  int last_scroll_rows = 0; // scroll-region height currently in effect, 0 = none
-  auto draw_bar = [&]() {
-    const size_t total = cells.size();
-    if (total == 0)
-      return;
-    terminal_size sz;
-    const bool sticky = sticky_terminal(sz);
-    const size_t width = sticky ? static_cast<size_t>(sz.cols >= 3 ? sz.cols - 2 : 1)
-                                : std::min(total, static_cast<size_t>(78));
-    std::vector<bool> all_done(width, true), any_inflight(width, false);
-    for (size_t c = 0; c < width; ++c) {
-      // Every cell covers at least one interval: when the bar is wider
-      // than the interval count, neighbouring cells share an interval
-      // instead of covering none (which would look vacuously done).
-      const size_t lo = c * total / width;
-      size_t hi = (c + 1) * total / width;
-      if (hi <= lo)
-        hi = lo + 1;
-      if (hi > total)
-        hi = total;
-      for (size_t p = lo; p < hi; ++p) {
-        all_done[c] = all_done[c] && cells[p] == cell_state::done;
-        any_inflight[c] = any_inflight[c] || cells[p] == cell_state::inflight;
-      }
+// The progress bar spans the full terminal width (brackets included),
+// re-queried on every draw so it follows terminal resizes. A cell is '='
+// when every interval it covers is done, and the cells covering the
+// smallest and largest in-flight intervals are marked '<' and '>'; the
+// cells between them are '-'. Everything else is a space, so the window
+// between the markers is exactly the range currently being verified.
+//
+// On a terminal the bar is pinned to the bottom row: the scroll region is
+// set to lines 1..rows-1, so message lines printed at the bottom of that
+// region scroll up while the bar row is outside the region and never
+// scrolls. draw_bar() leaves the cursor on the last scrollable line,
+// ready for the next message. Off a terminal there is no bottom row, so
+// the bar is simply redrawn in place with '\r' at a fallback width of 80
+// columns.
+void certifier::draw_bar() {
+  const size_t total = cells.size();
+  if (total == 0)
+    return;
+  terminal_size sz;
+  const bool sticky = sticky_terminal(sz);
+  const size_t width = sticky ? static_cast<size_t>(sz.cols >= 3 ? sz.cols - 2 : 1)
+                              : std::min(total, static_cast<size_t>(78));
+  std::vector<bool> all_done(width, true), any_inflight(width, false);
+  for (size_t c = 0; c < width; ++c) {
+    // Every cell covers at least one interval: when the bar is wider than
+    // the interval count, neighbouring cells share an interval instead of
+    // covering none (which would look vacuously done).
+    const size_t lo = c * total / width;
+    size_t hi = (c + 1) * total / width;
+    if (hi <= lo)
+      hi = lo + 1;
+    if (hi > total)
+      hi = total;
+    for (size_t p = lo; p < hi; ++p) {
+      all_done[c] = all_done[c] && cells[p] == cell_state::done;
+      any_inflight[c] = any_inflight[c] || cells[p] == cell_state::inflight;
     }
-    std::optional<size_t> inflight_lo, inflight_hi;
-    for (size_t c = 0; c < width; ++c)
-      if (any_inflight[c]) {
-        if (!inflight_lo)
-          inflight_lo = c;
-        inflight_hi = c;
-      }
-    std::string bar{"["};
-    for (size_t c = 0; c < width; ++c) {
-      char ch = ' ';
-      if (all_done[c])
-        ch = '=';
-      else if (inflight_lo && c >= *inflight_lo && c <= *inflight_hi)
-        ch = c == *inflight_lo ? '<' : c == *inflight_hi ? '>' : '-';
-      bar.push_back(ch);
+  }
+  std::optional<size_t> inflight_lo, inflight_hi;
+  for (size_t c = 0; c < width; ++c)
+    if (any_inflight[c]) {
+      if (!inflight_lo)
+        inflight_lo = c;
+      inflight_hi = c;
     }
-    bar.push_back(']');
-    if (sticky) {
-      if (sz.rows != last_scroll_rows) {
-        // (Re)apply the scroll region above the bar. Changing the height
-        // (resize) also resets the region first.
-        std::print("\x1b[r");
-        std::print("\x1b[1;{}r", sz.rows - 1);
-        last_scroll_rows = sz.rows;
-      }
-      std::print("\x1b[{};1H{}\x1b[K\x1b[{};1H", sz.rows, bar, sz.rows - 1);
-    } else {
-      std::print("\r{}", bar);
-    }
-    std::cout.flush();
-  };
-
-  // Print one message line above the bar. On a terminal the cursor is
-  // parked on the last scrollable line, so the newline scrolls the
-  // message history up and the bar stays put; off a terminal the line is
-  // printed on a fresh line and the bar is redrawn below it.
-  auto scroll_print = [&](std::string_view line) {
-    terminal_size sz;
-    if (sticky_terminal(sz))
-      std::print("{}\n", line);
-    else
-      std::println("\n{}", line);
-    std::cout.flush();
-    draw_bar();
-  };
-
-  // Undo the sticky positioning at the end of wait(). On a terminal,
-  // release the scroll region and scroll the whole screen up one line
-  // from the bottom row: the bar moves up to rows-1 (preserving the
-  // message history above it) and the cursor stays on the bottom row,
-  // ready for the prompt. (Resetting the scroll region alone homes the
-  // cursor to the top of the screen, so the cursor must be repositioned
-  // to the bottom row before scrolling.)
-  auto release_bar = [&]() {
-    terminal_size sz;
-    if (sticky_terminal(sz) && last_scroll_rows != 0) {
+  std::string bar{"["};
+  for (size_t c = 0; c < width; ++c) {
+    char ch = ' ';
+    if (all_done[c])
+      ch = '=';
+    else if (inflight_lo && c >= *inflight_lo && c <= *inflight_hi)
+      ch = c == *inflight_lo ? '<' : c == *inflight_hi ? '>' : '-';
+    bar.push_back(ch);
+  }
+  bar.push_back(']');
+  if (sticky) {
+    if (sz.rows != last_scroll_rows) {
+      // (Re)apply the scroll region above the bar. Changing the height
+      // (resize) also resets the region first.
       std::print("\x1b[r");
-      last_scroll_rows = 0;
-      std::print("\x1b[{};1H", sz.rows);
-      std::print("\x1b[S");
-    } else {
-      std::println();
+      std::print("\x1b[1;{}r", sz.rows - 1);
+      last_scroll_rows = sz.rows;
     }
-    std::cout.flush();
-  };
+    std::print("\x1b[{};1H{}\x1b[K\x1b[{};1H", sz.rows, bar, sz.rows - 1);
+  } else {
+    std::print("\r{}", bar);
+  }
+  std::cout.flush();
+}
 
-  auto mark_done = [&](int64_t end) {
-    if (const auto pos = position_of(end))
-      cells[*pos] = cell_state::done;
-  };
+// Print one message line above the bar. On a terminal the cursor is parked
+// on the last scrollable line, so the newline scrolls the message history
+// up and the bar stays put; off a terminal the line is printed on a fresh
+// line and the bar is redrawn below it.
+void certifier::scroll_print(std::string_view line) {
+  terminal_size sz;
+  if (sticky_terminal(sz))
+    std::print("{}\n", line);
+  else
+    std::println("\n{}", line);
+  std::cout.flush();
+  draw_bar();
+}
 
-  // Print an attestation only once its interval has been certified. The
-  // values are the same ones the file attests for indices of the form
-  // 2^k - 1 (see trailing_ones()).
-  auto print_attestation = [&](const certify_result &r) {
-    if (!(r.end_index & (r.end_index + 1)))
-      scroll_print(std::format("cert file attests {} {} is correct", std::countr_one(static_cast<uint64_t>(r.end_index)),
-                               trailing_ones(r.expected)));
-  };
+// Undo the sticky positioning at the end of wait(). On a terminal, release
+// the scroll region and scroll the whole screen up one line from the
+// bottom row: the bar moves up to rows-1 (preserving the message history
+// above it) and the cursor stays on the bottom row, ready for the prompt.
+// (Resetting the scroll region alone homes the cursor to the top of the
+// screen, so the cursor must be repositioned to the bottom row before
+// scrolling.)
+void certifier::release_bar() {
+  terminal_size sz;
+  if (sticky_terminal(sz) && last_scroll_rows != 0) {
+    std::print("\x1b[r");
+    last_scroll_rows = 0;
+    std::print("\x1b[{};1H", sz.rows);
+    std::print("\x1b[S");
+  } else {
+    std::println();
+  }
+  std::cout.flush();
+}
 
-  // Failures not yet resolved, kept in increasing end-index order.
-  // Batches finish out of order, so a failure may arrive before the
-  // failure of the interval that precedes it; hold failures until their
-  // neighbours are known instead of resolving on first sight.
-  std::deque<certify_result> pending;
-  bool failed = false;
+void certifier::mark_done(int64_t end) {
+  if (const auto pos = position_of(end))
+    cells[*pos] = cell_state::done;
+}
 
-  auto report_true_failure = [&](const certify_result &r, const state_t &true_state) {
-    scroll_print(std::format("verification failed on interval [{},{}].", r.begin_index, r.end_index));
-    scroll_print(std::format("the true state at index {} should be {}", r.end_index, state_hex(true_state)));
-    failed = true;
-    {
-      std::unique_lock lock{m};
-      stop = true;
-      states.clear(); // no point certifying past a confirmed failure
+// Print an attestation only once its interval has been certified. The
+// values are the same ones the file attests for indices of the form 2^k - 1
+// (see trailing_ones()).
+void certifier::print_attestation(const certify_result &r) {
+  if (!(r.end_index & (r.end_index + 1)))
+    scroll_print(std::format("cert file attests {} {} is correct", std::countr_one(static_cast<uint64_t>(r.end_index)),
+                             trailing_ones(r.expected)));
+}
+
+void certifier::report_true_failure(const certify_result &r, const state_t &true_state) {
+  scroll_print(std::format("verification failed on interval [{},{}].", r.begin_index, r.end_index));
+  scroll_print(std::format("the true state at index {} should be {}", r.end_index, state_hex(true_state)));
+  failed = true;
+  {
+    std::unique_lock lock{m};
+    stop = true;
+    states.clear(); // no point certifying past a confirmed failure
+  }
+}
+
+// Resolve a pair of consecutive failures: they share the checkpoint at
+// first.end_index, so either that one line in the file is wrong, or the
+// failure is real. Use the first failure's triple-checked end state as the
+// starting point for the second interval. Returns true if a real failure
+// was reported.
+bool certifier::check_pair(const certify_result &first, const certify_result &second) {
+  if (first.consistent) {
+    const state_t next = std::async(std::launch::async, step_one_interval, first.recomputed, interval).get();
+    if (next == second.expected) {
+      mark_done(first.end_index);
+      mark_done(second.end_index);
+      scroll_print(std::format("checkpoint {} in the file is incorrect; the true state is {}", second.begin_index,
+                               state_hex(first.recomputed)));
+      // second's end state has just been certified via the recomputed
+      // starting state, so its attestation (if any) is correct too.
+      print_attestation(second);
+      return false;
     }
-  };
+    report_true_failure(second, next);
+  } else {
+    report_true_failure(second, second.computed);
+  }
+  return true;
+}
 
-  // Resolve a pair of consecutive failures: they share the checkpoint at
-  // first.end_index, so either that one line in the file is wrong, or the
-  // failure is real. Use the first failure's triple-checked end state as
-  // the starting point for the second interval. Returns true if a real
-  // failure was reported.
-  auto check_pair = [&](const certify_result &first, const certify_result &second) {
-    if (first.consistent) {
-      const state_t next = std::async(std::launch::async, step_one_interval, first.recomputed, interval).get();
-      if (next == second.expected) {
-        mark_done(first.end_index);
-        mark_done(second.end_index);
-        scroll_print(std::format("checkpoint {} in the file is incorrect; the true state is {}", second.begin_index,
-                                 state_hex(first.recomputed)));
-        // second's end state has just been certified via the recomputed
-        // starting state, so its attestation (if any) is correct too.
-        print_attestation(second);
-        return false;
-      }
-      report_true_failure(second, next);
-    } else {
-      report_true_failure(second, second.computed);
+void certifier::handle_started(const message &msg) {
+  const auto first = position_of(msg.first_end);
+  const auto last = position_of(msg.last_end);
+  if (first && last && *first <= *last)
+    for (size_t p = *first; p <= *last; ++p)
+      if (cells[p] == cell_state::pending)
+        cells[p] = cell_state::inflight;
+  draw_bar();
+}
+
+void certifier::handle_success(const certify_result &r) {
+  // The padded final batch can deliver the same interval twice; ignore the
+  // duplicate.
+  if (const auto pos = position_of(r.end_index); pos && cells[*pos] == cell_state::done)
+    return;
+  mark_done(r.end_index);
+  draw_bar();
+  print_attestation(r);
+}
+
+bool certifier::handle_failure(const certify_result &r) {
+  // The padded final batch can deliver the same interval twice; ignore the
+  // duplicate while the first is being investigated.
+  for (const auto &p : pending_failures)
+    if (p.end_index == r.end_index)
+      return true;
+
+  // Pair r with a pending failure that neighbours it, if any.
+  // pending_failures is sorted, so the first match is the adjacent one: a
+  // failure can be one stride away from two pending failures, but only the
+  // nearer neighbour forms a pair with it.
+  size_t pair_at = pending_failures.size();
+  for (size_t k = 0; k < pending_failures.size(); ++k) {
+    if (pending_failures[k].end_index + interval + 1 == r.end_index ||
+        r.end_index + interval + 1 == pending_failures[k].end_index) {
+      pair_at = k;
+      break;
     }
-    return true;
-  };
+  }
+  if (pair_at != pending_failures.size()) {
+    const certify_result first = pending_failures[pair_at].end_index < r.end_index ? pending_failures[pair_at] : r;
+    const certify_result second = pending_failures[pair_at].end_index < r.end_index ? r : pending_failures[pair_at];
+    pending_failures.erase(pending_failures.begin() + static_cast<std::ptrdiff_t>(pair_at));
+    return !check_pair(first, second);
+  }
 
-  auto report_isolated = [&](const certify_result &r) {
+  // No neighbour pending: hold r until its neighbours are known. A linking
+  // failure may still be in flight from another worker, so an apparently
+  // isolated failure is only reported once the work is exhausted (or when a
+  // pair is confirmed, which stops early).
+  auto it = pending_failures.begin();
+  while (it != pending_failures.end() && it->end_index < r.end_index)
+    ++it;
+  pending_failures.insert(it, r);
+  return true;
+}
+
+// Work exhausted: resolve whatever failures are still pending, in index
+// order.
+void certifier::resolve_pending_failures() {
+  while (!failed && !pending_failures.empty()) {
+    if (pending_failures.size() >= 2 && pending_failures[1].end_index == pending_failures[0].end_index + interval + 1) {
+      const certify_result first = pending_failures[0];
+      const certify_result second = pending_failures[1];
+      pending_failures.pop_front();
+      pending_failures.pop_front();
+      if (check_pair(first, second))
+        break;
+      continue;
+    }
+    const certify_result r = pending_failures.front();
+    pending_failures.pop_front();
     report_true_failure(r, r.consistent ? r.recomputed : r.computed);
-  };
+  }
+}
+
+// The main thread: pop worker messages and investigate failures. Failures
+// arrive already triple-checked by their worker (see run()). If a second
+// failure arrives for the immediately following interval, the first
+// failure's recomputed end state is used as the starting point for that
+// interval: if it then verifies, only the shared line in the file was
+// wrong; otherwise the failure is real. Only a confirmed real failure is
+// reported as such, and it empties the work queue so the workers finish
+// early instead of certifying past a known failure.
+void certifier::wait() {
+  cells.assign(attested_ends.size(), cell_state::pending);
+  pending_failures.clear();
+  failed = false;
+  last_scroll_rows = 0;
 
   draw_bar();
   while (!failed) {
@@ -508,82 +568,16 @@ void certifier::wait() {
       continue;
     }
     if (msg.type == message::kind::started) {
-      const auto first = position_of(msg.first_end);
-      const auto last = position_of(msg.last_end);
-      if (first && last && *first <= *last)
-        for (size_t p = *first; p <= *last; ++p)
-          if (cells[p] == cell_state::pending)
-            cells[p] = cell_state::inflight;
-      draw_bar();
+      handle_started(msg);
       continue;
     }
-
-    const certify_result &r = msg.result;
-    if (r.ok) {
-      // The padded final batch can deliver the same interval twice;
-      // ignore the duplicate.
-      if (const auto pos = position_of(r.end_index); pos && cells[*pos] == cell_state::done)
-        continue;
-      mark_done(r.end_index);
-      draw_bar();
-      print_attestation(r);
-      continue;
-    }
-
-    // A failure. The padded final batch can deliver the same interval
-    // twice; ignore the duplicate while the first is being investigated.
-    bool duplicate = false;
-    for (const auto &p : pending)
-      if (p.end_index == r.end_index)
-        duplicate = true;
-    if (duplicate)
-      continue;
-
-    // Pair r with a pending failure that neighbours it, if any. pending is
-    // sorted, so the first match is the adjacent one: a failure can be
-    // one stride away from two pending failures, but only the nearer
-    // neighbour forms a pair with it.
-    size_t pair_at = pending.size();
-    for (size_t k = 0; k < pending.size(); ++k) {
-      if (pending[k].end_index + interval + 1 == r.end_index || r.end_index + interval + 1 == pending[k].end_index) {
-        pair_at = k;
-        break;
-      }
-    }
-    if (pair_at != pending.size()) {
-      const certify_result first = pending[pair_at].end_index < r.end_index ? pending[pair_at] : r;
-      const certify_result second = pending[pair_at].end_index < r.end_index ? r : pending[pair_at];
-      pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(pair_at));
-      if (check_pair(first, second))
-        break;
-      continue;
-    }
-
-    // No neighbour pending: hold r until its neighbours are known. A
-    // linking failure may still be in flight from another worker, so an
-    // apparently isolated failure is only reported once the work is
-    // exhausted (or when a pair is confirmed, which stops early).
-    auto it = pending.begin();
-    while (it != pending.end() && it->end_index < r.end_index)
-      ++it;
-    pending.insert(it, r);
+    if (msg.result.ok)
+      handle_success(msg.result);
+    else if (!handle_failure(msg.result))
+      break;
   }
 
-  // Work exhausted: resolve whatever is still pending, in index order.
-  while (!failed && !pending.empty()) {
-    if (pending.size() >= 2 && pending[1].end_index == pending[0].end_index + interval + 1) {
-      const certify_result first = pending[0];
-      const certify_result second = pending[1];
-      pending.pop_front();
-      pending.pop_front();
-      if (check_pair(first, second))
-        break;
-      continue;
-    }
-    const certify_result r = pending.front();
-    pending.pop_front();
-    report_isolated(r);
-  }
+  resolve_pending_failures();
 
   if (!failed)
     draw_bar();

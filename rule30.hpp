@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <thread>
 #include <tuple>
@@ -170,8 +171,33 @@ class certifier {
   unsigned workers_done = 0;
   bool stop = false; // set by wait() on a confirmed true failure
 
+  // State used only by wait() and its helpers, which run on the main
+  // thread. cells tracks each attested interval as it is dispatched,
+  // verified, or held for investigation.
+  enum class cell_state { pending, inflight, done };
+  std::vector<cell_state> cells;
+  std::deque<certify_result> pending_failures; // unresolved failures, in increasing end-index order
+  bool failed = false;                         // a confirmed true failure has been reported
+  int last_scroll_rows = 0;                    // scroll-region height currently in effect, 0 = none
+
   void run();
   std::mutex m;
+
+  // Helpers for wait(). All console output happens here, on the main thread.
+  std::optional<size_t> position_of(int64_t end) const;
+  void draw_bar();
+  void scroll_print(std::string_view line);
+  void release_bar();
+  void mark_done(int64_t end);
+  void print_attestation(const certify_result &);
+  void report_true_failure(const certify_result &, const state_t &);
+  // Resolve two consecutive failures. Returns true if a real failure was reported.
+  bool check_pair(const certify_result &first, const certify_result &second);
+  void handle_started(const message &);
+  void handle_success(const certify_result &);
+  // Handle a failure. Returns false if a confirmed true failure was reported.
+  bool handle_failure(const certify_result &);
+  void resolve_pending_failures();
 
 public:
   // The checkpoint interval is calculated automatically from the certificate
