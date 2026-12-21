@@ -13,6 +13,11 @@
 #include <sched.h>
 #endif
 
+#if !defined(_WIN32)
+#include <sys/ioctl.h>
+#include <unistd.h>
+#endif
+
 // Is simultaneous multithreading enabled? On Linux the kernel reports this
 // in /sys/devices/system/cpu/smt/active ("1" = active). Any failure to read
 // or parse that file means the state is unknown, which is treated as "not
@@ -62,6 +67,32 @@ static void pin_worker(unsigned, unsigned, bool) {}
 static std::string state_hex(const state_t &s) {
   return std::format("{:08x}{:08x}{:08x}{:08x}{:08x}", s[0], s[1], s[2], s[3], s[4]);
 }
+
+struct terminal_size {
+  int cols = 0;
+  int rows = 0;
+};
+
+// Size of stdout's terminal, if stdout is a terminal with a known size.
+// Returns false for pipes and other non-terminal output, where a
+// fixed-bottom bar is meaningless.
+static bool terminal_size_of(terminal_size &sz) {
+#if !defined(_WIN32)
+  if (!isatty(STDOUT_FILENO))
+    return false;
+  struct winsize ws{};
+  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != 0 || ws.ws_col == 0 || ws.ws_row == 0)
+    return false;
+  sz = {ws.ws_col, ws.ws_row};
+  return true;
+#else
+  return false;
+#endif
+}
+
+// True when the bar can be pinned to the terminal's bottom row: a real
+// terminal with at least two rows (one for messages, one for the bar).
+static bool sticky_terminal(terminal_size &sz) { return terminal_size_of(sz) && sz.rows >= 2; }
 
 // Number of trailing one bits of a 160-bit state, as printed by report().
 // This is the value a certificate file attests for indices of the form
@@ -293,21 +324,41 @@ void certifier::wait() {
     return std::nullopt;
   };
 
-  // The progress bar is a fixed-width line, redrawn in place. A cell is
+  // The progress bar spans the full terminal width (brackets included),
+  // re-queried on every draw so it follows terminal resizes. A cell is
   // '=' when every interval it covers is done, and the cells covering
   // the smallest and largest in-flight intervals are marked '<' and '>';
   // the cells between them are '-'. Everything else is a space, so the
   // window between the markers is exactly the range currently being
   // verified.
-  constexpr size_t bar_width = 32;
+  //
+  // On a terminal the bar is pinned to the bottom row: the scroll region
+  // is set to lines 1..rows-1, so message lines printed at the bottom of
+  // that region scroll up while the bar row is outside the region and
+  // never scrolls. draw_bar() leaves the cursor on the last scrollable
+  // line, ready for the next message. Off a terminal there is no bottom
+  // row, so the bar is simply redrawn in place with '\r' at a fallback
+  // width of 80 columns.
+  int last_scroll_rows = 0; // scroll-region height currently in effect, 0 = none
   auto draw_bar = [&]() {
     const size_t total = cells.size();
-    const size_t width = std::min(total, bar_width);
-    if (width == 0)
+    if (total == 0)
       return;
+    terminal_size sz;
+    const bool sticky = sticky_terminal(sz);
+    const size_t width = sticky ? static_cast<size_t>(sz.cols >= 3 ? sz.cols - 2 : 1)
+                                : std::min(total, static_cast<size_t>(78));
     std::vector<bool> all_done(width, true), any_inflight(width, false);
     for (size_t c = 0; c < width; ++c) {
-      const size_t lo = c * total / width, hi = (c + 1) * total / width;
+      // Every cell covers at least one interval: when the bar is wider
+      // than the interval count, neighbouring cells share an interval
+      // instead of covering none (which would look vacuously done).
+      const size_t lo = c * total / width;
+      size_t hi = (c + 1) * total / width;
+      if (hi <= lo)
+        hi = lo + 1;
+      if (hi > total)
+        hi = total;
       for (size_t p = lo; p < hi; ++p) {
         all_done[c] = all_done[c] && cells[p] == cell_state::done;
         any_inflight[c] = any_inflight[c] || cells[p] == cell_state::inflight;
@@ -330,7 +381,52 @@ void certifier::wait() {
       bar.push_back(ch);
     }
     bar.push_back(']');
-    std::print("\r{}", bar);
+    if (sticky) {
+      if (sz.rows != last_scroll_rows) {
+        // (Re)apply the scroll region above the bar. Changing the height
+        // (resize) also resets the region first.
+        std::print("\x1b[r");
+        std::print("\x1b[1;{}r", sz.rows - 1);
+        last_scroll_rows = sz.rows;
+      }
+      std::print("\x1b[{};1H{}\x1b[K\x1b[{};1H", sz.rows, bar, sz.rows - 1);
+    } else {
+      std::print("\r{}", bar);
+    }
+    std::cout.flush();
+  };
+
+  // Print one message line above the bar. On a terminal the cursor is
+  // parked on the last scrollable line, so the newline scrolls the
+  // message history up and the bar stays put; off a terminal the line is
+  // printed on a fresh line and the bar is redrawn below it.
+  auto scroll_print = [&](std::string_view line) {
+    terminal_size sz;
+    if (sticky_terminal(sz))
+      std::print("{}\n", line);
+    else
+      std::println("\n{}", line);
+    std::cout.flush();
+    draw_bar();
+  };
+
+  // Undo the sticky positioning at the end of wait(). On a terminal,
+  // release the scroll region and scroll the whole screen up one line
+  // from the bottom row: the bar moves up to rows-1 (preserving the
+  // message history above it) and the cursor stays on the bottom row,
+  // ready for the prompt. (Resetting the scroll region alone homes the
+  // cursor to the top of the screen, so the cursor must be repositioned
+  // to the bottom row before scrolling.)
+  auto release_bar = [&]() {
+    terminal_size sz;
+    if (sticky_terminal(sz) && last_scroll_rows != 0) {
+      std::print("\x1b[r");
+      last_scroll_rows = 0;
+      std::print("\x1b[{};1H", sz.rows);
+      std::print("\x1b[S");
+    } else {
+      std::println();
+    }
     std::cout.flush();
   };
 
@@ -343,12 +439,9 @@ void certifier::wait() {
   // values are the same ones the file attests for indices of the form
   // 2^k - 1 (see trailing_ones()).
   auto print_attestation = [&](const certify_result &r) {
-    if (!(r.end_index & (r.end_index + 1))) {
-      std::println("\ncert file attests {} {} is correct", std::countr_one(static_cast<uint64_t>(r.end_index)),
-                   trailing_ones(r.expected));
-      std::cout.flush();
-      draw_bar();
-    }
+    if (!(r.end_index & (r.end_index + 1)))
+      scroll_print(std::format("cert file attests {} {} is correct", std::countr_one(static_cast<uint64_t>(r.end_index)),
+                               trailing_ones(r.expected)));
   };
 
   // Failures not yet resolved, kept in increasing end-index order.
@@ -359,9 +452,8 @@ void certifier::wait() {
   bool failed = false;
 
   auto report_true_failure = [&](const certify_result &r, const state_t &true_state) {
-    std::println("\nverification failed on interval [{},{}].", r.begin_index, r.end_index);
-    std::println("the true state at index {} should be {}", r.end_index, state_hex(true_state));
-    std::cout.flush();
+    scroll_print(std::format("verification failed on interval [{},{}].", r.begin_index, r.end_index));
+    scroll_print(std::format("the true state at index {} should be {}", r.end_index, state_hex(true_state)));
     failed = true;
     {
       std::unique_lock lock{m};
@@ -381,10 +473,8 @@ void certifier::wait() {
       if (next == second.expected) {
         mark_done(first.end_index);
         mark_done(second.end_index);
-        std::println("\ncheckpoint {} in the file is incorrect; the true state is {}", second.begin_index,
-                     state_hex(first.recomputed));
-        std::cout.flush();
-        draw_bar();
+        scroll_print(std::format("checkpoint {} in the file is incorrect; the true state is {}", second.begin_index,
+                                 state_hex(first.recomputed)));
         // second's end state has just been certified via the recomputed
         // starting state, so its attestation (if any) is correct too.
         print_attestation(second);
@@ -495,10 +585,9 @@ void certifier::wait() {
     report_isolated(r);
   }
 
-  if (!failed) {
+  if (!failed)
     draw_bar();
-    std::println();
-  }
+  release_bar();
 
   for (auto &t : threads)
     t.join();
