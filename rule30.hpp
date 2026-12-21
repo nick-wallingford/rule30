@@ -3,6 +3,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -106,20 +107,22 @@ struct checkpoint_file {
 checkpoint_file read_checkpoint_file(const std::filesystem::path &);
 
 // end index, begin state, end state
-using attested_state = std::tuple<uint64_t, std::string_view, std::string_view>;
+using attested_state = std::tuple<int64_t, std::string_view, std::string_view>;
 
-void certify_avx512(const attested_state *, uint64_t interval = DEFAULT_INTERVAL); // implicitly takes 8 states
-void certify_avx2(const attested_state *, uint64_t interval = DEFAULT_INTERVAL);   // implicitly takes 4 states
-void certify_sse(const attested_state *, uint64_t interval = DEFAULT_INTERVAL);    // implicitly takes 4 states
+void certify_avx512(const attested_state *, int64_t interval = DEFAULT_INTERVAL); // implicitly takes 8 states
+void certify_avx2(const attested_state *, int64_t interval = DEFAULT_INTERVAL);   // implicitly takes 4 states
+void certify_sse(const attested_state *, int64_t interval = DEFAULT_INTERVAL);    // implicitly takes 4 states
 
-typedef void (*certify_function)(const attested_state *, uint64_t);
+typedef void (*certify_function)(const attested_state *, int64_t);
 
 class certifier {
   certify_function f;
   const uint8_t count_per;
-  uint64_t interval;
-  std::map<uint64_t, std::string> prestates;
-  std::vector<attested_state> states;
+  int64_t interval;
+  std::map<int64_t, std::string> prestates;
+  // batches are taken from the front, so verification proceeds from small
+  // indices to large ones.
+  std::deque<attested_state> states;
   std::vector<std::thread> threads;
 
   void run();

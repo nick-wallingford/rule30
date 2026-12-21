@@ -129,7 +129,7 @@ void rule30_avx512(save_state ss_func, uint64_t i, const char s[40], uint64_t in
   rule30_avx512(ss_func, i, eval_to_vector(s), interval);
 }
 
-void certify_avx512(const attested_state *states, uint64_t interval) {
+void certify_avx512(const attested_state *states, int64_t interval) {
   __m512i w, x, y, z;
   w = _mm512_inserti64x4(_mm512_castsi256_si512(eval_to_vector(std::get<1>(states[0]).data())),
                          eval_to_vector(std::get<1>(states[1]).data()), 1);

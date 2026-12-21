@@ -171,7 +171,7 @@ void rule30_avx2(save_state ss_func, uint64_t i, const char s[40], uint64_t inte
   rule30_avx2(ss_func, i, eval_to_vector(s), interval);
 }
 
-void certify_avx2(const attested_state *states, uint64_t interval) {
+void certify_avx2(const attested_state *states, int64_t interval) {
   __m256i w, x, y, z;
   w = eval_to_vector(std::get<1>(states[0]).data());
   x = eval_to_vector(std::get<1>(states[1]).data());

@@ -457,7 +457,7 @@ TEST(SseKernels, CertifySseVerifiesInterval7) {
   const std::string end_hex = state_hex(rule30_step_n(begin, 8));
   std::array<attested_state, 4> states{};
   for (auto &s : states)
-    s = std::make_tuple(8u, std::string_view{begin_hex}, std::string_view{end_hex});
+    s = std::make_tuple(8, std::string_view{begin_hex}, std::string_view{end_hex});
   certify_sse(states.data(), 7);
 }
 
@@ -467,7 +467,7 @@ TEST(SseKernels, CertifySseVerifiesInterval15) {
   const std::string end_hex = state_hex(rule30_step_n(begin, 16));
   std::array<attested_state, 4> states{};
   for (auto &s : states)
-    s = std::make_tuple(16u, std::string_view{begin_hex}, std::string_view{end_hex});
+    s = std::make_tuple(16, std::string_view{begin_hex}, std::string_view{end_hex});
   certify_sse(states.data(), 15);
 }
 
@@ -897,7 +897,7 @@ TEST(Certifier, Avx2VerifiesInterval7) {
   const std::string end_hex = state_hex(rule30_step_n(begin, 8));
   std::array<attested_state, 4> states{};
   for (auto &s : states)
-    s = std::make_tuple(8u, std::string_view{begin_hex}, std::string_view{end_hex});
+    s = std::make_tuple(8, std::string_view{begin_hex}, std::string_view{end_hex});
   certify_avx2(states.data(), 7);
 }
 
@@ -907,7 +907,7 @@ TEST(Certifier, Avx512VerifiesInterval7) {
   const std::string end_hex = state_hex(rule30_step_n(begin, 8));
   std::array<attested_state, 8> states{};
   for (auto &s : states)
-    s = std::make_tuple(8u, std::string_view{begin_hex}, std::string_view{end_hex});
+    s = std::make_tuple(8, std::string_view{begin_hex}, std::string_view{end_hex});
   certify_avx512(states.data(), 7);
 }
 
@@ -918,7 +918,7 @@ TEST(Certifier, Avx2VerifiesInterval15) {
   const std::string end_hex = state_hex(rule30_step_n(begin, 16));
   std::array<attested_state, 4> states{};
   for (auto &s : states)
-    s = std::make_tuple(16u, std::string_view{begin_hex}, std::string_view{end_hex});
+    s = std::make_tuple(16, std::string_view{begin_hex}, std::string_view{end_hex});
   certify_avx2(states.data(), 15);
 }
 

@@ -198,7 +198,7 @@ void rule30_sse(save_state ss_func, uint64_t i, const char s[40], uint64_t inter
   rule30_sse(ss_func, i, eval_to_sse(s), interval);
 }
 
-void certify_sse(const attested_state *states, uint64_t interval) {
+void certify_sse(const attested_state *states, int64_t interval) {
   sse_state w = eval_to_sse(std::get<1>(states[0]).data());
   sse_state x = eval_to_sse(std::get<1>(states[1]).data());
   sse_state y = eval_to_sse(std::get<1>(states[2]).data());

@@ -72,7 +72,7 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
       std::terminate();
     }
 
-    uint64_t x{};
+    int64_t x{};
     if (const auto [ptr, ec] = std::from_chars(line.data(), line.data() + line.size() - 41, x); ec != std::errc{}) {
       std::println("invalid line: {}", line);
       std::cout.flush();
@@ -102,16 +102,15 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
     std::terminate();
   }
 
-  uint64_t prev = std::numeric_limits<uint64_t>::max();
+  int64_t prev = std::numeric_limits<int64_t>::max();
   static constexpr std::string_view pre_initial_state{"ffffffffffffffffffffffffffffffffffffffff"};
-  states.reserve(prestates.size());
 
   // The checkpoint interval is calculated from the file: consecutive indices
   // differ by exactly interval + 1, so the first real gap determines it. Every
   // later gap must agree; an inconsistent file is rejected. `detected` starts at
   // a sentinel meaning "not yet detected" and is fixed by the first gap.
-  constexpr uint64_t not_detected = std::numeric_limits<uint64_t>::max();
-  uint64_t detected = not_detected;
+  constexpr int64_t not_detected = std::numeric_limits<int64_t>::max();
+  int64_t detected = not_detected;
   bool have_first = false;
 
   for (const auto &[x, s] : prestates) {
@@ -121,7 +120,7 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
       // First line: nothing to compare against yet.
       have_first = true;
     } else {
-      uint64_t gap = x - prev;
+      int64_t gap = x - prev;
       // The gap between two consecutive checkpoints must be a power of two
       // (interval + 1); the first such gap fixes the interval.
       if (gap == 0 || ((gap - 1) & gap) != 0) {
@@ -156,7 +155,7 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
             ++value;
           break;
         }
-      std::println("cert file attests {} {}", std::countr_one(x), value);
+      std::println("cert file attests {} {}", std::countr_one(static_cast<uint64_t>(x)), value);
     }
     prev = x;
   }
@@ -198,8 +197,8 @@ void certifier::run() {
 
       size_t n = 0;
       while (n < count_per && !states.empty()) {
-        a[n++] = states.back();
-        states.pop_back();
+        a[n++] = states.front();
+        states.pop_front();
       }
       // pad a short final batch by repeating its last entry, so the
       // certify function always sees count_per states.
