@@ -24,8 +24,8 @@ static void usage() {
                "  -certify <filename>             checks valid certificate\n"
                "  -begin <n> <40 char hex string> skip ahead to the given state\n"
                "  -continue <filename>            resume from the largest state in the file, appending to it\n"
-               "  -interval <n>                   checkpoint interval; must be of the form 2^k - 1"
-               " and at least 0xffffff");
+               "  -interval <n>                   checkpoint interval; a value of the form 2^k - 1"
+               " (at least 0xffffff), or a bit count k (24 to 63) meaning (1 << k) - 1");
   std::cout.flush();
   std::terminate();
 }
@@ -117,14 +117,21 @@ int main(int c, const char **argv) {
       errno = 0;
       char *end = nullptr;
       const unsigned long long v = std::strtoull(argv[++i], &end, 0);
-      // reject trailing junk, overflow, and v == ULLONG_MAX (where v + 1
-      // would wrap and make the power-of-two test below pass vacuously).
-      if (errno != 0 || end == argv[i] || *end != '\0' || v == 0 || v < MIN_INTERVAL ||
-          v + 1 <= v || ((v + 1) & v) != 0) {
-        std::println("invalid interval. must be of the form 2^k - 1 and at least {}.", MIN_INTERVAL);
+      // two accepted forms: a literal interval of the form 2^k - 1 (at least
+      // MIN_INTERVAL), or a bit count k in [24, 63] meaning (1 << k) - 1.
+      // the two forms cannot overlap: a bit count is below MIN_INTERVAL, and
+      // a literal interval of that form is never a small integer. reject
+      // trailing junk and overflow, and reject v == ULLONG_MAX for the
+      // literal form (where v + 1 would wrap and make the power-of-two
+      // test pass vacuously).
+      const bool literal = v != 0 && v + 1 > v && v >= MIN_INTERVAL && ((v + 1) & v) == 0;
+      const bool bits = v >= 24 && v < 64;
+      if (errno != 0 || end == argv[i] || *end != '\0' || !(literal || bits)) {
+        std::println("invalid interval. must be of the form 2^k - 1 and at least {}, or a bit count from 24 to 63.",
+                     MIN_INTERVAL);
         return 8;
       }
-      interval = v;
+      interval = literal ? v : (1ULL << v) - 1;
       got_interval = true;
     } else
       usage();
