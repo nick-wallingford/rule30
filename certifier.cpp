@@ -421,7 +421,7 @@ void certifier::mark_done(int64_t end) {
 // (see trailing_ones()).
 void certifier::print_attestation(const certify_result &r) {
   if (!(r.end_index & (r.end_index + 1)))
-    scroll_print(std::format("cert file attests {} {} is correct", std::countr_one(static_cast<uint64_t>(r.end_index)),
+    scroll_print(std::format("#{} is confirmed to be {}", std::countr_one(static_cast<uint64_t>(r.end_index)),
                              trailing_ones(r.expected)));
 }
 
