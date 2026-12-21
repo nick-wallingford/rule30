@@ -69,14 +69,18 @@ struct triple_check_outcome {
 };
 
 // Triple-check a reported failure with rule30_step_n, stepping from the
-// begin state twice: once from the original state and once from a redundant
-// copy of it. The failure is confirmed only if both recomputations agree
-// with each other and with the worker's computed state.
+// begin state first from the original state and then, only if that first
+// recheck agrees with the worker's computed state, from a redundant copy
+// of it. The failure is confirmed only if the recomputations agree with
+// each other and with the worker's computed state; a failed first recheck
+// skips the redundant third check.
 static triple_check_outcome triple_check(const certify_result &r, int64_t interval) {
   const state_t a = rule30_step_n(r.begin, static_cast<uint64_t>(interval + 1));
+  if (a != r.computed)
+    return {false, a};
   state_t redundant = r.begin;
   const state_t b = rule30_step_n(redundant, static_cast<uint64_t>(interval + 1));
-  return {a == b && a == r.computed, a};
+  return {a == b, a};
 }
 
 // Step one interval from a state, as the second stage of a triple check:
@@ -242,25 +246,37 @@ void certifier::run() {
         std::fill(a.begin() + static_cast<std::ptrdiff_t>(n), a.begin() + count_per, a[n - 1]);
     }
     for (const auto &r : f(a.data(), interval)) {
+      certify_result out = r;
+      if (!out.ok) {
+        // Triple-check the failure here, before reporting it, so the main
+        // thread only ever sees failures that have already been rechecked.
+        const triple_check_outcome outcome = triple_check(out, interval);
+        out.triple_checked = true;
+        out.consistent = outcome.consistent;
+        out.recomputed = outcome.computed;
+      }
       std::unique_lock lock{m};
-      messages.push_back(message{false, r});
+      messages.push_back(message{false, out});
       cv.notify_one();
     }
   }
 }
 
 // The main thread: pop worker messages, print successes, and investigate
-// failures. A single failure is triple-checked asynchronously before
-// anything is reported. If a second failure arrives for the immediately
-// following interval, the first failure's recomputed end state is used as
-// the starting point for that interval: if it then verifies, only the
-// shared line in the file was wrong; otherwise the failure is real. Only a
+// failures. Failures arrive already triple-checked by their worker (see
+// run()). If a second failure arrives for the immediately following
+// interval, the first failure's recomputed end state is used as the
+// starting point for that interval: if it then verifies, only the shared
+// line in the file was wrong; otherwise the failure is real. Only a
 // confirmed real failure is reported as such, and it empties the work
 // queue so the workers finish early instead of certifying past a known
 // failure.
 void certifier::wait() {
-  std::optional<certify_result> pending;
-  std::optional<std::future<triple_check_outcome>> pending_check;
+  // Failures not yet resolved, kept in increasing end-index order.
+  // Batches finish out of order, so a failure may arrive before the
+  // failure of the interval that precedes it; hold failures until their
+  // neighbours are known instead of resolving on first sight.
+  std::deque<certify_result> pending;
   bool failed = false;
 
   auto report_true_failure = [&](const certify_result &r, const state_t &true_state) {
@@ -273,6 +289,31 @@ void certifier::wait() {
       stop = true;
       states.clear(); // no point certifying past a confirmed failure
     }
+  };
+
+  // Resolve a pair of consecutive failures: they share the checkpoint at
+  // first.end_index, so either that one line in the file is wrong, or the
+  // failure is real. Use the first failure's triple-checked end state as
+  // the starting point for the second interval. Returns true if a real
+  // failure was reported.
+  auto check_pair = [&](const certify_result &first, const certify_result &second) {
+    if (first.consistent) {
+      const state_t next = std::async(std::launch::async, step_one_interval, first.recomputed, interval).get();
+      if (next == second.expected) {
+        std::println("checkpoint {} in the file is incorrect; the true state is {}", second.begin_index,
+                     state_hex(first.recomputed));
+        std::cout.flush();
+        return false;
+      }
+      report_true_failure(second, next);
+    } else {
+      report_true_failure(second, second.computed);
+    }
+    return true;
+  };
+
+  auto report_isolated = [&](const certify_result &r) {
+    report_true_failure(r, r.consistent ? r.recomputed : r.computed);
   };
 
   while (!failed) {
@@ -300,76 +341,57 @@ void certifier::wait() {
 
     // A failure. The padded final batch can deliver the same interval
     // twice; ignore the duplicate while the first is being investigated.
-    if (pending && r.end_index == pending->end_index)
+    bool duplicate = false;
+    for (const auto &p : pending)
+      if (p.end_index == r.end_index)
+        duplicate = true;
+    if (duplicate)
       continue;
 
-    if (pending && r.end_index == pending->end_index + interval + 1) {
-      // Two failures in a row share the checkpoint at pending->end_index:
-      // either that one line in the file is wrong, or the failure is real.
-      // Use the first failure's triple-checked end state as the starting
-      // point for the second interval.
-      const triple_check_outcome first = pending_check->get();
-      pending.reset();
-      pending_check.reset();
-      if (first.consistent) {
-        const state_t second = std::async(std::launch::async, step_one_interval, first.computed, interval).get();
-        if (second == r.expected) {
-          std::println("checkpoint {} in the file is incorrect; the true state is {}", r.begin_index,
-                       state_hex(first.computed));
-          std::cout.flush();
-          continue;
-        }
-        report_true_failure(r, second);
-      } else {
-        report_true_failure(r, r.computed);
+    // Pair r with a pending failure that neighbours it, if any. pending is
+    // sorted, so the first match is the adjacent one: a failure can be
+    // one stride away from two pending failures, but only the nearer
+    // neighbour forms a pair with it.
+    size_t pair_at = pending.size();
+    for (size_t k = 0; k < pending.size(); ++k) {
+      if (pending[k].end_index + interval + 1 == r.end_index || r.end_index + interval + 1 == pending[k].end_index) {
+        pair_at = k;
+        break;
       }
+    }
+    if (pair_at != pending.size()) {
+      const certify_result first = pending[pair_at].end_index < r.end_index ? pending[pair_at] : r;
+      const certify_result second = pending[pair_at].end_index < r.end_index ? r : pending[pair_at];
+      pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(pair_at));
+      if (check_pair(first, second))
+        break;
       continue;
     }
 
-    if (pending && r.end_index + interval + 1 == pending->end_index) {
-      // The earlier of the pair arrived second (batches finish out of
-      // order): r is the first failure, pending is the second.
-      const certify_result second = *pending;
-      pending = r;
-      pending_check.emplace(std::async(std::launch::async, triple_check, r, interval));
-      const triple_check_outcome first = pending_check->get();
-      pending.reset();
-      pending_check.reset();
-      if (first.consistent) {
-        const state_t next = std::async(std::launch::async, step_one_interval, first.computed, interval).get();
-        if (next == second.expected) {
-          std::println("checkpoint {} in the file is incorrect; the true state is {}", r.end_index,
-                       state_hex(first.computed));
-          std::cout.flush();
-          continue;
-        }
-        report_true_failure(second, next);
-      } else {
-        report_true_failure(second, second.computed);
-      }
-      continue;
-    }
-
-    if (pending) {
-      // Not the following interval, so the pending failure cannot be
-      // explained by a single bad line in the file.
-      const triple_check_outcome first = pending_check->get();
-      const certify_result first_failure = *pending;
-      pending.reset();
-      pending_check.reset();
-      report_true_failure(first_failure, first.consistent ? first.computed : first_failure.computed);
-      continue;
-    }
-
-    pending = r;
-    pending_check.emplace(std::async(std::launch::async, triple_check, r, interval));
+    // No neighbour pending: hold r until its neighbours are known. A
+    // linking failure may still be in flight from another worker, so an
+    // apparently isolated failure is only reported once the work is
+    // exhausted (or when a pair is confirmed, which stops early).
+    auto it = pending.begin();
+    while (it != pending.end() && it->end_index < r.end_index)
+      ++it;
+    pending.insert(it, r);
   }
 
-  if (pending) {
-    // Work exhausted with a failure still under investigation.
-    const triple_check_outcome first = pending_check->get();
-    report_true_failure(*pending, first.consistent ? first.computed : pending->computed);
-    pending.reset();
+  // Work exhausted: resolve whatever is still pending, in index order.
+  while (!failed && !pending.empty()) {
+    if (pending.size() >= 2 && pending[1].end_index == pending[0].end_index + interval + 1) {
+      const certify_result first = pending[0];
+      const certify_result second = pending[1];
+      pending.pop_front();
+      pending.pop_front();
+      if (check_pair(first, second))
+        break;
+      continue;
+    }
+    const certify_result r = pending.front();
+    pending.pop_front();
+    report_isolated(r);
   }
 
   for (auto &t : threads)

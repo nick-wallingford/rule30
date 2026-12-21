@@ -122,6 +122,14 @@ struct certify_result {
   state_t begin;    // begin state as written in the file
   state_t computed; // state reached by stepping the begin state interval + 1 generations
   state_t expected; // end state as written in the file
+
+  // filled in by certifier::run() for failures only, before the result is
+  // sent to the main thread. recomputed is the state from the first
+  // recomputation; consistent records that the recomputation agreed with
+  // computed (and, when run, with a redundant second recomputation).
+  bool triple_checked = false;
+  bool consistent = false;
+  state_t recomputed{};
 };
 
 std::vector<certify_result> certify_avx512(const attested_state *, int64_t interval = DEFAULT_INTERVAL); // implicitly takes 8 states
