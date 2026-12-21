@@ -198,7 +198,7 @@ void rule30_sse(save_state ss_func, uint64_t i, const char s[40], uint64_t inter
   rule30_sse(ss_func, i, eval_to_sse(s), interval);
 }
 
-void certify_sse(const attested_state *states, int64_t interval) {
+std::vector<certify_result> certify_sse(const attested_state *states, int64_t interval) {
   sse_state w = eval_to_sse(std::get<1>(states[0]).data());
   sse_state x = eval_to_sse(std::get<1>(states[1]).data());
   sse_state y = eval_to_sse(std::get<1>(states[2]).data());
@@ -234,16 +234,15 @@ void certify_sse(const attested_state *states, int64_t interval) {
   }
 
   const sse_state results[4] = {w, x, y, z};
+  std::vector<certify_result> out;
+  out.reserve(4);
   for (size_t i = 0; i < 4; i++) {
     const auto end_index = std::get<0>(states[i]);
-    const auto begin_index = end_index == interval ? 0 : end_index - interval - 1;
-
-    const bool success = convert_state(results[i]) ==
-                         convert_state(eval_to_sse(std::get<2>(states[i]).data()));
-    if (success)
-      std::println("verified [{},{}]", begin_index, end_index);
-    else
-      std::println("verification failed on interval [{},{}].", begin_index, end_index);
-    std::cout.flush();
+    const state_t begin = convert_state(eval_to_sse(std::get<1>(states[i]).data()));
+    const state_t computed = convert_state(results[i]);
+    const state_t expected = convert_state(eval_to_sse(std::get<2>(states[i]).data()));
+    out.push_back({end_index == interval ? 0 : end_index - interval - 1, end_index, computed == expected, begin,
+                   computed, expected});
   }
+  return out;
 }

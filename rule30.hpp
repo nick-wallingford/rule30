@@ -3,6 +3,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <condition_variable>
 #include <deque>
 #include <filesystem>
 #include <map>
@@ -109,11 +110,25 @@ checkpoint_file read_checkpoint_file(const std::filesystem::path &);
 // end index, begin state, end state
 using attested_state = std::tuple<int64_t, std::string_view, std::string_view>;
 
-void certify_avx512(const attested_state *, int64_t interval = DEFAULT_INTERVAL); // implicitly takes 8 states
-void certify_avx2(const attested_state *, int64_t interval = DEFAULT_INTERVAL);   // implicitly takes 4 states
-void certify_sse(const attested_state *, int64_t interval = DEFAULT_INTERVAL);    // implicitly takes 4 states
+// the outcome of stepping one attested interval. computed is the state
+// reached by advancing the begin state interval + 1 generations; expected
+// is the end state as written in the file. ok is computed == expected.
+// certify_* functions return these instead of printing, so that all
+// console output happens in the main thread.
+struct certify_result {
+  int64_t begin_index;
+  int64_t end_index;
+  bool ok;
+  state_t begin;    // begin state as written in the file
+  state_t computed; // state reached by stepping the begin state interval + 1 generations
+  state_t expected; // end state as written in the file
+};
 
-typedef void (*certify_function)(const attested_state *, int64_t);
+std::vector<certify_result> certify_avx512(const attested_state *, int64_t interval = DEFAULT_INTERVAL); // implicitly takes 8 states
+std::vector<certify_result> certify_avx2(const attested_state *, int64_t interval = DEFAULT_INTERVAL);   // implicitly takes 4 states
+std::vector<certify_result> certify_sse(const attested_state *, int64_t interval = DEFAULT_INTERVAL);    // implicitly takes 4 states
+
+typedef std::vector<certify_result> (*certify_function)(const attested_state *, int64_t);
 
 class certifier {
   certify_function f;
@@ -124,6 +139,19 @@ class certifier {
   // indices to large ones.
   std::deque<attested_state> states;
   std::vector<std::thread> threads;
+
+  // messages from workers to the main thread: one result per attested
+  // interval, plus one done sentinel per worker when it exhausts the work
+  // queue. wait() pops messages and is the only place that prints results.
+  struct message {
+    bool done = false;
+    certify_result result{};
+  };
+  std::deque<message> messages;
+  std::condition_variable cv;
+  unsigned total_workers = 0;
+  unsigned workers_done = 0;
+  bool stop = false; // set by wait() on a confirmed true failure
 
   void run();
   std::mutex m;

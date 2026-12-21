@@ -1,4 +1,5 @@
 #include "rule30.hpp"
+#include <algorithm>
 #include <iostream>
 #include <print>
 
@@ -129,7 +130,7 @@ void rule30_avx512(save_state ss_func, uint64_t i, const char s[40], uint64_t in
   rule30_avx512(ss_func, i, eval_to_vector(s), interval);
 }
 
-void certify_avx512(const attested_state *states, int64_t interval) {
+std::vector<certify_result> certify_avx512(const attested_state *states, int64_t interval) {
   __m512i w, x, y, z;
   w = _mm512_inserti64x4(_mm512_castsi256_si512(eval_to_vector(std::get<1>(states[0]).data())),
                          eval_to_vector(std::get<1>(states[1]).data()), 1);
@@ -185,26 +186,15 @@ void certify_avx512(const attested_state *states, int64_t interval) {
   results[6] = _mm512_castsi512_si256(z);
   results[7] = _mm512_extracti64x4_epi64(z, 1);
 
-  __m256i shuffle2 = _mm256_set_epi32(0, 0, 0, 1, 3, 5, 7, 6);
-
+  std::vector<certify_result> out;
+  out.reserve(8);
   for (size_t i = 0; i < 8; i++) {
-    std::array<uint32_t, 8> r, e;
-    _mm256_storeu_si256(reinterpret_cast<__m256i *>(r.data()), _mm256_permutevar8x32_epi32(results[i], shuffle2));
-    _mm256_storeu_si256(reinterpret_cast<__m256i *>(e.data()),
-                        _mm256_permutevar8x32_epi32(eval_to_vector(std::get<2>(states[i]).data()), shuffle2));
-
     const auto end_index = std::get<0>(states[i]);
-    const auto begin_index = end_index == interval ? 0 : end_index - interval - 1;
-
-    bool success = true;
-    for (size_t j = 0; j < 5; j++)
-      if (r[j] != e[j])
-        success = false;
-
-    if (success)
-      std::println("verified [{},{}]", begin_index, end_index);
-    else
-      std::println("verification failed on interval [{},{}].", begin_index, end_index);
-    std::cout.flush();
+    const state_t begin = convert_state(eval_to_vector(std::get<1>(states[i]).data()));
+    const state_t computed = convert_state(results[i]);
+    const state_t expected = convert_state(eval_to_vector(std::get<2>(states[i]).data()));
+    out.push_back({end_index == interval ? 0 : end_index - interval - 1, end_index, computed == expected, begin,
+                   computed, expected});
   }
+  return out;
 }

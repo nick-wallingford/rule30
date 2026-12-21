@@ -1,8 +1,11 @@
 #include "rule30.hpp"
 #include <algorithm>
+#include <format>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <print>
 #include <string>
 
@@ -54,6 +57,35 @@ static void pin_worker(unsigned index, unsigned cpu_count, bool smt) {
 #else
 static void pin_worker(unsigned, unsigned, bool) {}
 #endif
+
+// 40-character hex form of a state, as written in a certificate file.
+static std::string state_hex(const state_t &s) {
+  return std::format("{:08x}{:08x}{:08x}{:08x}{:08x}", s[0], s[1], s[2], s[3], s[4]);
+}
+
+struct triple_check_outcome {
+  bool consistent; // both independent recomputations agreed with the worker
+  state_t computed;
+};
+
+// Triple-check a reported failure with rule30_step_n, stepping from the
+// begin state twice: once from the original state and once from a redundant
+// copy of it. The failure is confirmed only if both recomputations agree
+// with each other and with the worker's computed state.
+static triple_check_outcome triple_check(const certify_result &r, int64_t interval) {
+  const state_t a = rule30_step_n(r.begin, static_cast<uint64_t>(interval + 1));
+  state_t redundant = r.begin;
+  const state_t b = rule30_step_n(redundant, static_cast<uint64_t>(interval + 1));
+  return {a == b && a == r.computed, a};
+}
+
+// Step one interval from a state, as the second stage of a triple check:
+// starting from the first failure's recomputed end state, this tests whether
+// the next interval really fails or only its begin state (the shared file
+// line) was wrong.
+static state_t step_one_interval(const state_t &s, int64_t interval) {
+  return rule30_step_n(s, static_cast<uint64_t>(interval + 1));
+}
 
 certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path &p)
     : f{f}, count_per{n}, interval{DEFAULT_INTERVAL} {
@@ -178,6 +210,7 @@ certifier::certifier(certify_function f, uint8_t n, const std::filesystem::path 
   const unsigned cpu_count = std::thread::hardware_concurrency();
   const bool smt = smt_active();
   const unsigned workers = cpu_count == 0 ? 1u : (smt ? std::max(1u, cpu_count / 2) : cpu_count);
+  total_workers = workers;
   threads.reserve(workers);
 
   for (unsigned i = 0; i < workers; ++i)
@@ -192,8 +225,11 @@ void certifier::run() {
     std::array<attested_state, 8> a{};
     {
       std::unique_lock lock{m};
-      if (states.empty())
+      if (stop || states.empty()) {
+        messages.push_back(message{true, {}});
+        cv.notify_one();
         return;
+      }
 
       size_t n = 0;
       while (n < count_per && !states.empty()) {
@@ -205,11 +241,137 @@ void certifier::run() {
       if (n < count_per)
         std::fill(a.begin() + static_cast<std::ptrdiff_t>(n), a.begin() + count_per, a[n - 1]);
     }
-    f(a.data(), interval);
+    for (const auto &r : f(a.data(), interval)) {
+      std::unique_lock lock{m};
+      messages.push_back(message{false, r});
+      cv.notify_one();
+    }
   }
 }
 
+// The main thread: pop worker messages, print successes, and investigate
+// failures. A single failure is triple-checked asynchronously before
+// anything is reported. If a second failure arrives for the immediately
+// following interval, the first failure's recomputed end state is used as
+// the starting point for that interval: if it then verifies, only the
+// shared line in the file was wrong; otherwise the failure is real. Only a
+// confirmed real failure is reported as such, and it empties the work
+// queue so the workers finish early instead of certifying past a known
+// failure.
 void certifier::wait() {
+  std::optional<certify_result> pending;
+  std::optional<std::future<triple_check_outcome>> pending_check;
+  bool failed = false;
+
+  auto report_true_failure = [&](const certify_result &r, const state_t &true_state) {
+    std::println("verification failed on interval [{},{}].", r.begin_index, r.end_index);
+    std::println("the true state at index {} should be {}", r.end_index, state_hex(true_state));
+    std::cout.flush();
+    failed = true;
+    {
+      std::unique_lock lock{m};
+      stop = true;
+      states.clear(); // no point certifying past a confirmed failure
+    }
+  };
+
+  while (!failed) {
+    message msg;
+    {
+      std::unique_lock lock{m};
+      cv.wait(lock, [&] { return !messages.empty() || workers_done == total_workers; });
+      if (messages.empty())
+        break;
+      msg = messages.front();
+      messages.pop_front();
+    }
+    if (msg.done) {
+      std::unique_lock lock{m};
+      ++workers_done;
+      continue;
+    }
+
+    const certify_result &r = msg.result;
+    if (r.ok) {
+      std::println("verified [{},{}]", r.begin_index, r.end_index);
+      std::cout.flush();
+      continue;
+    }
+
+    // A failure. The padded final batch can deliver the same interval
+    // twice; ignore the duplicate while the first is being investigated.
+    if (pending && r.end_index == pending->end_index)
+      continue;
+
+    if (pending && r.end_index == pending->end_index + interval + 1) {
+      // Two failures in a row share the checkpoint at pending->end_index:
+      // either that one line in the file is wrong, or the failure is real.
+      // Use the first failure's triple-checked end state as the starting
+      // point for the second interval.
+      const triple_check_outcome first = pending_check->get();
+      pending.reset();
+      pending_check.reset();
+      if (first.consistent) {
+        const state_t second = std::async(std::launch::async, step_one_interval, first.computed, interval).get();
+        if (second == r.expected) {
+          std::println("checkpoint {} in the file is incorrect; the true state is {}", r.begin_index,
+                       state_hex(first.computed));
+          std::cout.flush();
+          continue;
+        }
+        report_true_failure(r, second);
+      } else {
+        report_true_failure(r, r.computed);
+      }
+      continue;
+    }
+
+    if (pending && r.end_index + interval + 1 == pending->end_index) {
+      // The earlier of the pair arrived second (batches finish out of
+      // order): r is the first failure, pending is the second.
+      const certify_result second = *pending;
+      pending = r;
+      pending_check.emplace(std::async(std::launch::async, triple_check, r, interval));
+      const triple_check_outcome first = pending_check->get();
+      pending.reset();
+      pending_check.reset();
+      if (first.consistent) {
+        const state_t next = std::async(std::launch::async, step_one_interval, first.computed, interval).get();
+        if (next == second.expected) {
+          std::println("checkpoint {} in the file is incorrect; the true state is {}", r.end_index,
+                       state_hex(first.computed));
+          std::cout.flush();
+          continue;
+        }
+        report_true_failure(second, next);
+      } else {
+        report_true_failure(second, second.computed);
+      }
+      continue;
+    }
+
+    if (pending) {
+      // Not the following interval, so the pending failure cannot be
+      // explained by a single bad line in the file.
+      const triple_check_outcome first = pending_check->get();
+      const certify_result first_failure = *pending;
+      pending.reset();
+      pending_check.reset();
+      report_true_failure(first_failure, first.consistent ? first.computed : first_failure.computed);
+      continue;
+    }
+
+    pending = r;
+    pending_check.emplace(std::async(std::launch::async, triple_check, r, interval));
+  }
+
+  if (pending) {
+    // Work exhausted with a failure still under investigation.
+    const triple_check_outcome first = pending_check->get();
+    report_true_failure(*pending, first.consistent ? first.computed : pending->computed);
+    pending.reset();
+  }
+
   for (auto &t : threads)
     t.join();
 }
